@@ -21,12 +21,12 @@ int main()
 
     // Backstop the cooperative 100 ms signal timeout. A stalled main loop
     // resets the PWM peripheral instead of holding the last commands forever.
-    // watchdog_enable(DCM120Config::Safety::WatchdogTimeoutMs, true);
+    watchdog_enable(DCM120Config::Safety::WatchdogTimeoutMs, true);
 
     while (true)
     {
         app.update();
-        // watchdog_update();
+        watchdog_update();
         //  Keep polling responsive without making the GPIO ISR perform SPI.
         //  A later high-load design can wire MCP2515 INT for stronger RX bounds.
         sleep_us(100);

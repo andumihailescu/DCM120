@@ -38,21 +38,43 @@ pico_sdk_init()
 set(DCM120_SOURCES
     DCM120.cpp
     src/app/app.cpp
-    src/drive/drive_controller.cpp
-    src/input/pwm_input.cpp
-    src/esc/esc_output.cpp
-    src/esc/esc_direction_output.cpp
-    src/can/can_manager.cpp
-    src/dcm/dcm_command_dispatcher.cpp
-    src/dcm/dcm_commands.cpp
-    src/dcm/dcm_commands_lookup_table.cpp
+    src/app/drive_controller.cpp
+    src/drivers/pwm_input.cpp
+    src/drivers/esc_output.cpp
+    src/drivers/esc_power_button_relay.cpp
+    src/drivers/can_manager.cpp
+    src/app/can_commands.cpp
     src/mcp2515/mcp2515.cpp
 )
 
 add_executable(DCM120 ${DCM120_SOURCES})
 
 pico_set_program_name(DCM120 "DCM120")
-pico_set_program_version(DCM120 "0.1.0")
+
+# Read the same version tuple as the firmware; reject missing, duplicate or
+# out-of-range definitions rather than silently diverging from CAN replies.
+set(DCM120_CONFIG_HEADER "${CMAKE_CURRENT_LIST_DIR}/include/config/dcm120_config.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${DCM120_CONFIG_HEADER}")
+foreach(versionComponent IN ITEMS MAJOR MINOR PATCH)
+    file(STRINGS "${DCM120_CONFIG_HEADER}" versionDefinition
+        REGEX "^[ \t]*#[ \t]*define[ \t]+DCM120_SOFTWARE_VERSION_${versionComponent}([ \t(]|$)")
+    list(LENGTH versionDefinition versionDefinitionCount)
+    if(NOT versionDefinitionCount EQUAL 1)
+        message(FATAL_ERROR "Exactly one DCM120_SOFTWARE_VERSION_${versionComponent} definition is required")
+    endif()
+    if(NOT versionDefinition MATCHES "^#define DCM120_SOFTWARE_VERSION_${versionComponent} (0|[1-9][0-9]*)$")
+        message(FATAL_ERROR "DCM120_SOFTWARE_VERSION_${versionComponent} must use canonical decimal syntax")
+    endif()
+    string(REGEX REPLACE "^#define DCM120_SOFTWARE_VERSION_${versionComponent} " ""
+        versionValue "${versionDefinition}")
+    if(versionValue GREATER 255)
+        message(FATAL_ERROR "DCM120_SOFTWARE_VERSION_${versionComponent} must fit one unsigned byte")
+    endif()
+    set(DCM120_SOFTWARE_VERSION_${versionComponent} "${versionValue}")
+endforeach()
+set(DCM120_PROGRAM_VERSION "${DCM120_SOFTWARE_VERSION_MAJOR}.${DCM120_SOFTWARE_VERSION_MINOR}.${DCM120_SOFTWARE_VERSION_PATCH}")
+pico_set_program_version(DCM120 "${DCM120_PROGRAM_VERSION}")
+message(STATUS "DCM120 application version: ${DCM120_PROGRAM_VERSION}")
 
 # Modify the below lines to enable/disable output over UART/USB
 pico_enable_stdio_uart(DCM120 0)
@@ -83,6 +105,11 @@ set(DCM120_CAN_RX_PIN 16 CACHE STRING "MCP2515 SPI MISO GPIO")
 set(DCM120_CAN_CS_PIN 17 CACHE STRING "MCP2515 SPI chip-select GPIO")
 set(DCM120_CAN_SCK_PIN 18 CACHE STRING "MCP2515 SPI clock GPIO")
 set(DCM120_CAN_TX_PIN 19 CACHE STRING "MCP2515 SPI MOSI GPIO")
+set(DCM120_ESC_RELAY_PIN 20 CACHE STRING "ESC relay signal GPIO, exposed Pico GPIO >=20")
+option(DCM120_ESC_RELAY_ENABLED "Enable ESC relay test commands" ON)
+set(DCM120_ESC_RELAY_ACTIVE_LEVEL 1 CACHE STRING "Relay/interface active level: owner reports HIGH active")
+set(DCM120_ESC_START_PRESS_US 100000 CACHE STRING "Software test START press duration us; not manufacturer timing")
+set(DCM120_ESC_STOP_PRESS_US 2000000 CACHE STRING "Software test STOP press duration us; not manufacturer timing")
 
 target_compile_definitions(DCM120 PRIVATE
     DCM120_SPEED_INPUT_PIN=${DCM120_SPEED_INPUT_PIN}
@@ -92,6 +119,11 @@ target_compile_definitions(DCM120 PRIVATE
     DCM120_CAN_CS_PIN=${DCM120_CAN_CS_PIN}
     DCM120_CAN_SCK_PIN=${DCM120_CAN_SCK_PIN}
     DCM120_CAN_TX_PIN=${DCM120_CAN_TX_PIN}
+    DCM120_ESC_RELAY_PIN=${DCM120_ESC_RELAY_PIN}
+    DCM120_ESC_RELAY_ENABLED=$<BOOL:${DCM120_ESC_RELAY_ENABLED}>
+    DCM120_ESC_RELAY_ACTIVE_LEVEL=${DCM120_ESC_RELAY_ACTIVE_LEVEL}
+    DCM120_ESC_START_PRESS_US=${DCM120_ESC_START_PRESS_US}
+    DCM120_ESC_STOP_PRESS_US=${DCM120_ESC_STOP_PRESS_US}
 )
 
 set_source_files_properties(${DCM120_SOURCES} PROPERTIES

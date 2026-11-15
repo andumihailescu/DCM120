@@ -1,14 +1,11 @@
-#include "input/pwm_input.h"
+#include "drivers/pwm_input.h"
 
 #include "hardware/sync.h"
 #include "pico/time.h"
 
 PwmInput *PwmInput::activeInstance = nullptr;
 
-bool PwmInput::init(
-    uint inputPin,
-    std::uint16_t inputMinimumPulseUs,
-    std::uint16_t inputMaximumPulseUs)
+bool PwmInput::init(uint inputPin, uint16_t inputMinimumPulseUs, uint16_t inputMaximumPulseUs)
 {
     if (inputMinimumPulseUs >= inputMaximumPulseUs ||
         (activeInstance != nullptr && activeInstance != this))
@@ -40,9 +37,22 @@ bool PwmInput::init(
     return true;
 }
 
-PwmInput::Sample PwmInput::sample() const
+PwmInput::Sample PwmInput::sample(uint32_t timeoutUs)
 {
-    const std::uint32_t interruptState = save_and_disable_interrupts();
+    const uint32_t interruptState = save_and_disable_interrupts();
+    const uint32_t nowUs = time_us_32();
+
+    // Latch observed expiry before low timer bits can alias a complete epoch.
+    // Output selection must still honor valid to reject the retained pulse value.
+    if (valid && nowUs - lastUpdateUs > timeoutUs)
+    {
+        valid = false;
+    }
+
+    if (waitingForFall && nowUs - riseTimeUs > maximumPulseUs)
+    {
+        waitingForFall = false;
+    }
 
     const Sample snapshot{
         pulseUs,
@@ -54,7 +64,7 @@ PwmInput::Sample PwmInput::sample() const
     return snapshot;
 }
 
-void PwmInput::gpioIrqCallback(uint gpio, std::uint32_t events)
+void PwmInput::gpioIrqCallback(uint gpio, uint32_t events)
 {
     if (activeInstance != nullptr && gpio == activeInstance->pin)
     {
@@ -62,9 +72,9 @@ void PwmInput::gpioIrqCallback(uint gpio, std::uint32_t events)
     }
 }
 
-void PwmInput::onEdge(std::uint32_t events)
+void PwmInput::onEdge(uint32_t events)
 {
-    const std::uint32_t nowUs = time_us_32();
+    const uint32_t nowUs = time_us_32();
 
     if ((events & (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL)) ==
         (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL))
@@ -97,7 +107,7 @@ void PwmInput::onEdge(std::uint32_t events)
     }
 
     waitingForFall = false;
-    const std::uint32_t measuredPulseUs = nowUs - riseTimeUs;
+    const uint32_t measuredPulseUs = nowUs - riseTimeUs;
 
     if (measuredPulseUs < minimumPulseUs ||
         measuredPulseUs > maximumPulseUs)
@@ -106,6 +116,6 @@ void PwmInput::onEdge(std::uint32_t events)
         return;
     }
 
-    pulseUs = static_cast<std::uint16_t>(measuredPulseUs);
+    pulseUs = static_cast<uint16_t>(measuredPulseUs);
     valid = true;
 }

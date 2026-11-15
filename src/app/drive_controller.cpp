@@ -1,17 +1,10 @@
-#include "drive/drive_controller.h"
+#include "app/drive_controller.h"
 
 #include <algorithm>
 
 #include "pico/time.h"
 
-bool DriveController::init(
-    uint throttlePin,
-    uint directionPin,
-    std::uint16_t outputMinimumPulseUs,
-    std::uint16_t outputNeutralPulseUs,
-    std::uint16_t outputMaximumPulseUs,
-    std::uint32_t framePeriodUs,
-    DriveMode initialMode)
+bool DriveController::init(uint throttlePin, uint directionPin, uint16_t outputMinimumPulseUs, uint16_t outputNeutralPulseUs, uint16_t outputMaximumPulseUs, uint32_t framePeriodUs, DriveMode initialMode)
 {
     initialized = false;
     currentMode = DriveModePolicy::normalize(initialMode);
@@ -91,15 +84,12 @@ DriveMode DriveController::mode() const
     return currentMode;
 }
 
-void DriveController::setThrottleRequestUs(
-    std::uint16_t requestedPulseUs)
+void DriveController::setThrottleRequestUs(uint16_t requestedPulseUs)
 {
     setThrottleRequestUs(requestedPulseUs, time_us_32());
 }
 
-void DriveController::setThrottleRequestUs(
-    std::uint16_t requestedPulseUs,
-    std::uint32_t nowUs)
+void DriveController::setThrottleRequestUs(uint16_t requestedPulseUs, uint32_t nowUs)
 {
     if (!initialized)
     {
@@ -108,11 +98,11 @@ void DriveController::setThrottleRequestUs(
 
     advanceTransition(nowUs);
 
-    const std::uint16_t safeRequestedPulseUs = std::clamp(
+    const uint16_t safeRequestedPulseUs = std::clamp(
         requestedPulseUs,
         minimumPulseUs,
         maximumPulseUs);
-    const std::uint16_t outputPulseUs =
+    const uint16_t outputPulseUs =
         DriveModePolicy::selectThrottlePulseUs(
             currentMode,
             safeRequestedPulseUs,
@@ -128,7 +118,7 @@ void DriveController::setThrottleRequestUs(
     lastThrottlePulseUs = outputPulseUs;
 }
 
-std::uint16_t DriveController::throttlePulseUs() const
+uint16_t DriveController::throttlePulseUs() const
 {
     return lastThrottlePulseUs;
 }
@@ -143,7 +133,7 @@ bool DriveController::transitionInProgress() const
     return transitionPhase != DriveTransitionPhase::None;
 }
 
-void DriveController::advanceTransition(std::uint32_t nowUs)
+void DriveController::advanceTransition(uint32_t nowUs)
 {
     if (transitionPhase == DriveTransitionPhase::None ||
         !DriveModePolicy::settleElapsed(

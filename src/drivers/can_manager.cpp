@@ -1,4 +1,4 @@
-#include "can/can_manager.h"
+#include "drivers/can_manager.h"
 
 #include <cstring>
 
@@ -7,13 +7,7 @@ CANManager::CANManager()
 {
 }
 
-CANManager::CANManager(
-    spi_inst_t *spi,
-    uint8_t chip_select_pin,
-    uint8_t mosi_pin,
-    uint8_t miso_pin,
-    uint8_t clock_pin,
-    uint32_t spi_clock_hz)
+CANManager::CANManager(spi_inst_t *spi, uint8_t chip_select_pin, uint8_t mosi_pin, uint8_t miso_pin, uint8_t clock_pin, uint32_t spi_clock_hz)
     : m_can(
           spi,
           chip_select_pin,
@@ -64,10 +58,7 @@ bool CANManager::tryReceive(can_frame &frame)
     return m_last_error == MCP2515::ERROR_OK;
 }
 
-bool CANManager::sendFrame(
-    canid_t can_id,
-    const uint8_t *data,
-    uint8_t length)
+bool CANManager::sendFrame(canid_t can_id, const uint8_t *data, uint8_t length)
 {
     if (length > CAN_MAX_DLEN ||
         (data == nullptr && length != 0u) ||

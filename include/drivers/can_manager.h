@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 
 #include "mcp2515/mcp2515.h"
 
@@ -16,13 +16,7 @@ public:
 
     // Allows a board integration to override every SPI pin without changing
     // the MCP2515 driver.
-    CANManager(
-        spi_inst_t *spi,
-        uint8_t chip_select_pin,
-        uint8_t mosi_pin,
-        uint8_t miso_pin,
-        uint8_t clock_pin,
-        uint32_t spi_clock_hz = DefaultSpiClockHz);
+    CANManager(spi_inst_t *spi, uint8_t chip_select_pin, uint8_t mosi_pin, uint8_t miso_pin, uint8_t clock_pin, uint32_t spi_clock_hz = DefaultSpiClockHz);
 
     // Configures an MCP2515 with an 8 MHz crystal for a 1 Mbit/s CAN bus.
     // Returns false at the first failed initialization stage.
@@ -34,10 +28,7 @@ public:
 
     // CAN IDs use the can_frame flag layout from mcp2515/can.h. Standard,
     // extended and remote-request frames are accepted; error frames are not.
-    bool sendFrame(
-        canid_t can_id,
-        const uint8_t *data,
-        uint8_t length);
+    bool sendFrame(canid_t can_id, const uint8_t *data, uint8_t length);
 
     bool isInitialized() const;
     MCP2515::ERROR lastError() const;
