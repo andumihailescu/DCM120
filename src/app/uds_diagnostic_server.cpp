@@ -1,0 +1,363 @@
+#include "app/uds_diagnostic_server.h"
+
+#include <array>
+#include <cstring>
+
+#include "app/can_protocol.h"
+#include "config/dcm120_config.h"
+#include "iso14229.h"
+#include "pico/time.h"
+
+namespace
+{
+    constexpr size_t TransmitQueueCapacity = 4u;
+    constexpr uint32_t TransmitTimeoutUs = 100000u;
+    constexpr uint8_t ReadDataByIdentifier = 0x22u;
+    constexpr uint8_t WriteDataByIdentifier = 0x2Eu;
+    constexpr uint16_t VinDid = 0xF190u;
+    constexpr uint16_t SoftwareVersionDid = 0xF151u;
+    constexpr uint16_t DiagnosticSessionDid = 0xF186u;
+    constexpr uint16_t VinLength = 17u;
+    constexpr uint16_t SoftwareVersionLength = 5u;
+    constexpr std::array<uint8_t, SoftwareVersionLength> SoftwareVersion{
+        DCM120Config::SoftwareVersion::Major, DCM120Config::SoftwareVersion::Minor,
+        DCM120Config::SoftwareVersion::Patch, DCM120Config::SoftwareVersion::IsoWeek,
+        DCM120Config::SoftwareVersion::IsoYearShort};
+
+    bool isSupportedService(uint8_t service)
+    {
+        return service == 0x10u || service == 0x3Eu ||
+            service == ReadDataByIdentifier || service == WriteDataByIdentifier;
+    }
+
+    struct QueuedFrame
+    {
+        std::array<uint8_t, CAN_MAX_DLEN> data{};
+        uint8_t length = 0u;
+    };
+
+    struct DiagnosticRuntime
+    {
+        UDSServer_t server{};
+        UDSTpISOTpC_t transport{};
+        UDSErr_t (*receiveUpstream)(UDSTp_t *, uint8_t *, size_t, size_t *, UDSSDU_t *) = nullptr;
+        UDSErr_t (*sendUpstream)(UDSTp_t *, const uint8_t *, size_t, const UDSSDU_t *) = nullptr;
+        std::array<QueuedFrame, TransmitQueueCapacity> queue{};
+        std::array<uint8_t, VinLength> vin{};
+        bool vinConfigured = false;
+        CANManager *can = nullptr;
+        size_t head = 0u;
+        size_t count = 0u;
+        uint32_t oldestFrameUs = 0u;
+        uint32_t failures = 0u;
+        bool awaitingTransmit = false;
+        bool cancelling = false;
+        bool initialized = false;
+    };
+
+    DiagnosticRuntime runtime{};
+
+    UDSErr_t readIdentifier(UDSServer_t *server, const UDSRDBIArgs_t &args)
+    {
+        // This profile accepts one DID per request.
+        if (server->r.recv_len != 3u)
+        {
+            return UDS_NRC_IncorrectMessageLengthOrInvalidFormat;
+        }
+        switch (args.dataId)
+        {
+        case VinDid:
+            if (!runtime.vinConfigured)
+            {
+                return UDS_NRC_ConditionsNotCorrect;
+            }
+            return static_cast<UDSErr_t>(args.copy(server, runtime.vin.data(), VinLength));
+        case SoftwareVersionDid:
+            return static_cast<UDSErr_t>(args.copy(server, SoftwareVersion.data(), SoftwareVersionLength));
+        case DiagnosticSessionDid:
+            return static_cast<UDSErr_t>(args.copy(server, &server->sessionType, 1u));
+        default:
+            return UDS_NRC_GeneralReject;
+        }
+    }
+
+    UDSErr_t writeIdentifier(const UDSWDBIArgs_t &args)
+    {
+        if (args.dataId == SoftwareVersionDid || args.dataId == DiagnosticSessionDid)
+        {
+            return UDS_NRC_RequestOutOfRange;
+        }
+        if (args.dataId != VinDid)
+        {
+            return UDS_NRC_GeneralReject;
+        }
+        if (args.len != VinLength)
+        {
+            return UDS_NRC_IncorrectMessageLengthOrInvalidFormat;
+        }
+        for (size_t index = 0u; index < VinLength; ++index)
+        {
+            const uint8_t byte = args.data[index];
+            const bool digit = byte >= 0x30u && byte <= 0x39u;
+            const bool letter = byte >= 0x41u && byte <= 0x5Au &&
+                byte != 0x49u && byte != 0x4Fu && byte != 0x51u;
+            if (!digit && !letter)
+            {
+                return UDS_NRC_RequestOutOfRange;
+            }
+        }
+        std::memcpy(runtime.vin.data(), args.data, VinLength);
+        runtime.vinConfigured = true;
+        return UDS_OK;
+    }
+
+    UDSErr_t onDiagnosticEvent(UDSServer_t *server, UDSEvent_t event, void *argument)
+    {
+        if (event == UDS_EVT_DiagSessCtrl)
+        {
+            if (argument == nullptr)
+            {
+                return UDS_NRC_GeneralReject;
+            }
+            auto *args = static_cast<UDSDiagSessCtrlArgs_t *>(argument);
+            if (args->type != UDS_LEV_DS_DS && args->type != UDS_LEV_DS_EXTDS)
+            {
+                return UDS_NRC_SubFunctionNotSupported;
+            }
+            args->p2_ms = 50u;
+            args->p2_star_ms = 5000u;
+            return UDS_OK;
+        }
+        if (event == UDS_EVT_ReadDataByIdent && argument != nullptr)
+        {
+            return readIdentifier(server, *static_cast<const UDSRDBIArgs_t *>(argument));
+        }
+        if (event == UDS_EVT_WriteDataByIdent && argument != nullptr)
+        {
+            return writeIdentifier(*static_cast<const UDSWDBIArgs_t *>(argument));
+        }
+        if (event == UDS_EVT_SessionTimeout || event == UDS_EVT_Err)
+        {
+            return UDS_OK;
+        }
+        // No reset, security, programming or actuator service callbacks.
+        return UDS_NRC_GeneralReject;
+    }
+
+    UDSErr_t receiveAllowedDiagnosticRequest(
+        UDSTp_t *transport, uint8_t *data, size_t capacity,
+        size_t *receivedLength, UDSSDU_t *information)
+    {
+        const UDSErr_t result = runtime.receiveUpstream(
+            transport, data, capacity, receivedLength, information);
+        if (result == UDS_OK && *receivedLength > 0u && !isSupportedService(data[0]))
+        {
+            // Gate complete PDUs before ANY unsupported upstream handler.
+            // In the pinned library a null callback constructs NRC11 before
+            // dispatch (including the defective 0x38 handler, DCM-FND-010).
+            // Restore the allowlist callback immediately after this poll.
+            runtime.server.fn = nullptr;
+        }
+        return result;
+    }
+
+    UDSErr_t sendDiagnosticResponse(
+        UDSTp_t *transport, const uint8_t *data, size_t length, const UDSSDU_t *information)
+    {
+        // Keep the upstream pre-dispatch guard, but use the DCM120 reject code.
+        if (length == 3u && data[0] == 0x7Fu && !isSupportedService(data[1]) &&
+            data[2] == UDS_NRC_ServiceNotSupported)
+        {
+            const uint8_t rejection[] = {data[0], data[1], UDS_NRC_GeneralReject};
+            return runtime.sendUpstream(transport, rejection, sizeof(rejection), information);
+        }
+        return runtime.sendUpstream(transport, data, length, information);
+    }
+
+    bool initializeTransport()
+    {
+        const UDSErr_t result = UDSServerTpISOTpCInit(
+            &runtime.transport, DCMProtocol::UdsRequestCanId,
+            DCMProtocol::UdsResponseCanId, UDS_TP_NOOP_ADDR);
+        runtime.transport.phys_link.user_send_can_arg = &runtime;
+        runtime.transport.func_link.user_send_can_arg = &runtime;
+        runtime.receiveUpstream = runtime.transport.hdl.recv;
+        runtime.sendUpstream = runtime.transport.hdl.send;
+        runtime.transport.hdl.recv = receiveAllowedDiagnosticRequest;
+        runtime.transport.hdl.send = sendDiagnosticResponse;
+        runtime.server.tp = &runtime.transport.hdl;
+        return result == UDS_OK;
+    }
+
+    void discardFailedTransfer()
+    {
+        // The callback acknowledges local queue acceptance, not wire delivery.
+        // Abort this diagnostic exchange without replay or session rollback.
+        runtime.count = 0u;
+        runtime.head = 0u;
+        runtime.awaitingTransmit = false;
+        runtime.server.requestInProgress = false;
+        runtime.server.RCRRP = false;
+        runtime.server.notReadyToReceive = false;
+        runtime.server.r.recv_len = 0u;
+        runtime.server.r.send_len = 0u;
+        runtime.initialized = initializeTransport();
+        runtime.cancelling = false;
+    }
+
+    void serviceTransmit()
+    {
+        if (runtime.cancelling)
+        {
+            if (runtime.can->cancelUdsTransmit())
+            {
+                discardFailedTransfer();
+            }
+            return;
+        }
+        if (runtime.count == 0u)
+        {
+            return;
+        }
+        if (runtime.awaitingTransmit)
+        {
+            const auto status = runtime.can->udsTransmitStatus();
+            if (status == CANManager::UdsTransmitStatus::Complete)
+            {
+                runtime.head = (runtime.head + 1u) % TransmitQueueCapacity;
+                --runtime.count;
+                runtime.awaitingTransmit = false;
+                runtime.oldestFrameUs = time_us_32();
+                return;
+            }
+            if (status == CANManager::UdsTransmitStatus::Failed ||
+                status == CANManager::UdsTransmitStatus::Idle)
+            {
+                runtime.cancelling = true;
+            }
+        }
+        if (time_us_32() - runtime.oldestFrameUs >= TransmitTimeoutUs)
+        {
+            runtime.cancelling = true;
+        }
+        if (runtime.cancelling)
+        {
+            ++runtime.failures;
+            // Only the CANManager's UDS-owned TXB1 may be cancelled.
+            if (runtime.can->cancelUdsTransmit())
+            {
+                discardFailedTransfer();
+            }
+            return;
+        }
+        if (!runtime.awaitingTransmit)
+        {
+            const QueuedFrame &frame = runtime.queue[runtime.head];
+            if (runtime.can->sendUdsFrame(frame.data.data(), frame.length))
+            {
+                runtime.awaitingTransmit = true;
+            }
+            else if (runtime.can->lastError() != MCP2515::ERROR_ALLTXBUSY)
+            {
+                ++runtime.failures;
+                runtime.cancelling = true;
+            }
+        }
+    }
+}
+
+extern "C" uint32_t UDSMillis(void)
+{
+    return static_cast<uint32_t>(time_us_64() / 1000u);
+}
+
+extern "C" uint32_t isotp_user_get_us(void)
+{
+    return time_us_32();
+}
+
+extern "C" void isotp_user_debug(const char *, ...)
+{
+    // Logging is disabled; the main loop and interrupt paths never block on I/O.
+}
+
+extern "C" int isotp_user_send_can(
+    uint32_t arbitrationId, const uint8_t *data, uint8_t size, void *userData)
+{
+    if (userData != &runtime || !runtime.initialized || runtime.cancelling ||
+        arbitrationId != DCMProtocol::UdsResponseCanId || data == nullptr ||
+        size == 0u || size > CAN_MAX_DLEN || runtime.count == TransmitQueueCapacity)
+    {
+        return ISOTP_RET_ERROR;
+    }
+    const size_t tail = (runtime.head + runtime.count) % TransmitQueueCapacity;
+    QueuedFrame &frame = runtime.queue[tail];
+    std::memcpy(frame.data.data(), data, size);
+    frame.length = size;
+    if (runtime.count == 0u)
+    {
+        runtime.oldestFrameUs = time_us_32();
+    }
+    ++runtime.count;
+    return ISOTP_RET_OK;
+}
+
+bool UdsDiagnosticServer::init(CANManager &can)
+{
+    controller = &can;
+    runtime.initialized = false;
+    runtime.can = &can;
+    runtime.head = 0u;
+    runtime.count = 0u;
+    runtime.failures = 0u;
+    runtime.vinConfigured = false;
+    runtime.awaitingTransmit = false;
+    runtime.cancelling = !can.cancelUdsTransmit();
+    if (runtime.cancelling || UDSServerInit(&runtime.server) != UDS_OK)
+    {
+        return false;
+    }
+    runtime.server.fn = onDiagnosticEvent;
+    runtime.initialized = initializeTransport();
+    return runtime.initialized;
+}
+
+void UdsDiagnosticServer::receive(const can_frame &frame)
+{
+    if (controller != runtime.can || !runtime.initialized || runtime.cancelling ||
+        frame.can_id != DCMProtocol::UdsRequestCanId ||
+        frame.can_dlc == 0u || frame.can_dlc > CAN_MAX_DLEN)
+    {
+        return;
+    }
+    isotp_on_can_message(&runtime.transport.phys_link, frame.data, frame.can_dlc);
+}
+
+void UdsDiagnosticServer::update()
+{
+    if (controller != runtime.can || !runtime.initialized)
+    {
+        return;
+    }
+    serviceTransmit();
+    // S3 continues while a failed hardware cancellation is quarantined.
+    // The send callback rejects work until cancellation has completed.
+    UDSServerPoll(&runtime.server);
+    runtime.server.fn = onDiagnosticEvent;
+    serviceTransmit();
+}
+
+uint8_t UdsDiagnosticServer::sessionType() const
+{
+    return runtime.server.sessionType;
+}
+
+uint32_t UdsDiagnosticServer::transmitFailureCount() const
+{
+    return runtime.failures;
+}
+
+size_t UdsDiagnosticServer::staticStorageBytes()
+{
+    return sizeof(runtime);
+}

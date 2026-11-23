@@ -5,7 +5,52 @@
 #include "app/can_protocol.h"
 #include "app/throttle_input_validation.h"
 #include "hardware/spi.h"
+#include "hardware/gpio.h"
+#include "hardware/sync.h"
 #include "pico/time.h"
+
+namespace
+{
+    constexpr uint CanInterruptPin = DCM120Config::Pins::CanInterrupt;
+    volatile bool canReceiveRequested = false;
+
+    void onCanReceiveInterrupt()
+    {
+        if ((gpio_get_irq_event_mask(CanInterruptPin) & GPIO_IRQ_EDGE_FALL) != 0u)
+        {
+            gpio_acknowledge_irq(CanInterruptPin, GPIO_IRQ_EDGE_FALL);
+            canReceiveRequested = true;
+        }
+    }
+
+    void initCanReceiveInterrupt()
+    {
+        static bool handlerRegistered = false;
+        gpio_set_irq_enabled(CanInterruptPin, GPIO_IRQ_EDGE_FALL, false);
+        gpio_init(CanInterruptPin);
+        gpio_set_dir(CanInterruptPin, GPIO_IN);
+        gpio_pull_up(CanInterruptPin);
+        gpio_acknowledge_irq(CanInterruptPin, GPIO_IRQ_EDGE_FALL);
+        canReceiveRequested = false;
+        // The raw handler shares IO_IRQ_BANK0 with the existing PWM callback.
+        if (!handlerRegistered)
+        {
+            gpio_add_raw_irq_handler(CanInterruptPin, onCanReceiveInterrupt);
+            handlerRegistered = true;
+        }
+        gpio_set_irq_enabled(CanInterruptPin, GPIO_IRQ_EDGE_FALL, true);
+    }
+
+    bool canReceiveWorkPending()
+    {
+        const uint32_t state = save_and_disable_interrupts();
+        const bool requested = canReceiveRequested;
+        canReceiveRequested = false;
+        restore_interrupts(state);
+        // INT can already be low at startup or stay low across a bounded batch.
+        return requested || !gpio_get(CanInterruptPin);
+    }
+}
 
 App::App()
     : can(
@@ -55,7 +100,10 @@ bool App::init()
         return false;
     }
 
+    initCanReceiveInterrupt();
     canReady = can.init();
+    commandTransport.reset(can);
+    static_cast<void>(diagnosticServer.init(can));
     lastCanInitAttemptUs = time_us_32();
     initialized = true;
     return true;
@@ -78,6 +126,8 @@ void App::update()
     drive.setThrottleRequestUs(requestedPulseUs, nowUs);
 
     serviceCan();
+    serviceCommandTransport();
+    diagnosticServer.update();
     // Process all received commands while the relay is still busy, including
     // at its release boundary, so a same-batch drive request stays inhibited.
     escPowerButton.update(time_us_32());
@@ -180,16 +230,38 @@ MotorDirection App::motorDirection() const
 
 bool App::sendSoftwareVersionResponse()
 {
-    const uint8_t response[DCMProtocol::SoftwareVersionResponseDlc] = {
-        DCM120Config::SoftwareVersion::Major,
-        DCM120Config::SoftwareVersion::Minor,
-        DCM120Config::SoftwareVersion::Patch,
-        DCM120Config::SoftwareVersion::IsoWeek,
-        DCM120Config::SoftwareVersion::IsoYearShort,
-    };
+    const std::array<uint8_t, 5> response = softwareVersionBytes();
+    return can.sendFrame(DCMProtocol::ResponseCanId, response.data(), DCMProtocol::SoftwareVersionResponseDlc);
+}
 
-    // Success reports controller acceptance, not acknowledgement/delivery.
-    return can.sendFrame(DCMProtocol::ResponseCanId, response, DCMProtocol::SoftwareVersionResponseDlc);
+std::array<uint8_t, 5> App::softwareVersionBytes() const
+{
+    return {DCM120Config::SoftwareVersion::Major, DCM120Config::SoftwareVersion::Minor,
+        DCM120Config::SoftwareVersion::Patch, DCM120Config::SoftwareVersion::IsoWeek,
+        DCM120Config::SoftwareVersion::IsoYearShort};
+}
+
+void App::serviceCommandTransport()
+{
+    commandTransport.update(time_us_32(), can);
+    const uint8_t *request = nullptr;
+    uint8_t length = 0u;
+    if (commandTransport.takeRequest(request, length))
+    {
+        DCMCommandDispatcher::CommandResponse result{};
+        const uint8_t command = request[0];
+        const DCMCommandDispatcher::CommandStatus status =
+            DCMCommandDispatcher::dispatchMessage(request, length, *this, result);
+        std::array<uint8_t, 7> response{};
+        response[0] = command;
+        response[1] = static_cast<uint8_t>(status);
+        for (uint8_t index = 0u; index < result.length; ++index)
+        {
+            response[2u + index] = result.data[index];
+        }
+        static_cast<void>(commandTransport.beginResponse(response.data(),
+            static_cast<uint8_t>(2u + result.length), time_us_32()));
+    }
 }
 
 void App::serviceCan()
@@ -217,6 +289,11 @@ void App::serviceCan()
         return;
     }
 
+    if (!canReceiveWorkPending())
+    {
+        return;
+    }
+
     can_frame frame{};
 
     for (uint8_t index = 0;
@@ -235,6 +312,34 @@ void App::serviceCan()
             continue;
         }
 
-        DCMCommandDispatcher::dispatch(frame, *this);
+        if (frame.can_id == DCMProtocol::UdsRequestCanId)
+        {
+            diagnosticServer.receive(frame);
+            diagnosticServer.update();
+        }
+        // Only complete, consumed v2 messages enter logical command dispatch.
+        else if (frame.can_id == DCMProtocol::CommandCanId &&
+            frame.can_dlc > 0u && frame.data[0] == DCMProtocol::BenchMultiframeMarker)
+        {
+            commandTransport.receive(frame, time_us_32(), can);
+            serviceCommandTransport();
+        }
+        else
+        {
+            // A later raw STOP/Neutral must not be undone by an older command
+            // still awaiting its final transport ACK transmission completion.
+            const bool rawStop = frame.can_id == DCMProtocol::CommandCanId &&
+                frame.can_dlc == 1u &&
+                frame.data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::StopEsc);
+            const bool rawNeutral = frame.can_id == DCMProtocol::CommandCanId &&
+                frame.can_dlc == 2u &&
+                frame.data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::SetVehicleState) &&
+                DCMProtocol::decodeDriveMode(frame.data[1]) == DriveMode::Neutral;
+            if (rawStop || rawNeutral)
+            {
+                commandTransport.reset(can);
+            }
+            DCMCommandDispatcher::dispatch(frame, *this);
+        }
     }
 }

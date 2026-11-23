@@ -1,0 +1,47 @@
+{
+  "source_kind": "User-supplied local repository; byte-for-byte vendored subset",
+  "source_repository": "https://github.com/driftregion/iso14229",
+  "source_local_path": "iso14229/",
+  "source_commit": "d018adc7015a88d7a4f164418fcb7e7927e5aa77",
+  "version_file": "0.11.0",
+  "copied_date": "2026-11-18",
+  "modifications": "None in upstream files. C sources are third-party code, not claimed MISRA C++ compliant.",
+  "files": [
+    {
+      "file": "iso14229.c",
+      "source": "iso14229/iso14229.c",
+      "bytes": 177740,
+      "sha256": "0386070C5153BF5E8074DBA18B58A3BD1D0E2728E37E776BECBFA1A085DEAFD7"
+    },
+    {
+      "file": "iso14229.h",
+      "source": "iso14229/iso14229.h",
+      "bytes": 95441,
+      "sha256": "4E0A368D68F725F6DD494A9AAC3E11BD579D05BB5F9EFC7BE2A038965655FB1F"
+    },
+    {
+      "file": "LICENSE",
+      "source": "iso14229/LICENSE",
+      "bytes": 1090,
+      "sha256": "18BF39DAE0C6260656B41494380739C35D6BD298F32E388B3D4BC5102686DDD5"
+    },
+    {
+      "file": "AUTHORS.txt",
+      "source": "iso14229/AUTHORS.txt",
+      "bytes": 251,
+      "sha256": "01328C84DE5B1E59B42DEC681ED4BF580E1310F719E8446F3A3D813DDDA96775"
+    },
+    {
+      "file": "VERSION",
+      "source": "iso14229/VERSION",
+      "bytes": 8,
+      "sha256": "6A9B524A9FD4F1F95F08A1DB768ADE6B9EF841E66ECF4893FF9393DAFC33C13E"
+    },
+    {
+      "file": "LICENSE.isotp-c",
+      "source": "iso14229/src/tp/isotp-c/LICENSE",
+      "bytes": 1154,
+      "sha256": "6575172287B3621789045B6133B4BD6FEC918EC5E59677AF74BFFD60E2B52786"
+    }
+  ]
+}

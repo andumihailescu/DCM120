@@ -44,10 +44,21 @@ set(DCM120_SOURCES
     src/drivers/esc_power_button_relay.cpp
     src/drivers/can_manager.cpp
     src/app/can_commands.cpp
+    src/app/command_message_transport.cpp
+    src/app/uds_diagnostic_server.cpp
     src/mcp2515/mcp2515.cpp
 )
 
 add_executable(DCM120 ${DCM120_SOURCES})
+
+# Pinned upstream C implementation; application adapters remain C++17.
+add_library(dcm120_iso14229 STATIC third_party/iso14229/iso14229.c)
+target_include_directories(dcm120_iso14229 SYSTEM PUBLIC
+    ${CMAKE_CURRENT_LIST_DIR}/third_party/iso14229)
+target_compile_definitions(dcm120_iso14229 PUBLIC
+    UDS_SYS=UDS_SYS_CUSTOM UDS_CUSTOM_MILLIS=1 UDS_TP_ISOTP_C
+    UDS_AUTOSELECT_TP=0 UDS_SERVER_SEND_BUF_SIZE=4095 UDS_SERVER_RECV_BUF_SIZE=4095)
+target_link_libraries(DCM120 dcm120_iso14229)
 
 pico_set_program_name(DCM120 "DCM120")
 
@@ -105,7 +116,15 @@ set(DCM120_CAN_RX_PIN 16 CACHE STRING "MCP2515 SPI MISO GPIO")
 set(DCM120_CAN_CS_PIN 17 CACHE STRING "MCP2515 SPI chip-select GPIO")
 set(DCM120_CAN_SCK_PIN 18 CACHE STRING "MCP2515 SPI clock GPIO")
 set(DCM120_CAN_TX_PIN 19 CACHE STRING "MCP2515 SPI MOSI GPIO")
-set(DCM120_ESC_RELAY_PIN 20 CACHE STRING "ESC relay signal GPIO, exposed Pico GPIO >=20")
+set(DCM120_CAN_INT_PIN 20 CACHE STRING "MCP2515 active-low receive interrupt GPIO")
+set(DCM120_ESC_RELAY_PIN 21 CACHE STRING "ESC relay signal GPIO, exposed Pico GPIO >=20")
+if(DCM120_CAN_INT_PIN STREQUAL DCM120_ESC_RELAY_PIN)
+    message(FATAL_ERROR
+        "MCP2515 INT and ESC relay both use GP${DCM120_CAN_INT_PIN}. "
+        "CMake retains cached GPIO selections during clean builds. "
+        "For the current default wiring, reconfigure this build directory with "
+        "-DDCM120_CAN_INT_PIN=20 -DDCM120_ESC_RELAY_PIN=21.")
+endif()
 option(DCM120_ESC_RELAY_ENABLED "Enable ESC relay test commands" ON)
 set(DCM120_ESC_RELAY_ACTIVE_LEVEL 1 CACHE STRING "Relay/interface active level: owner reports HIGH active")
 set(DCM120_ESC_START_PRESS_US 100000 CACHE STRING "Software test START press duration us; not manufacturer timing")
@@ -120,6 +139,7 @@ target_compile_definitions(DCM120 PRIVATE
     DCM120_CAN_SCK_PIN=${DCM120_CAN_SCK_PIN}
     DCM120_CAN_TX_PIN=${DCM120_CAN_TX_PIN}
     DCM120_ESC_RELAY_PIN=${DCM120_ESC_RELAY_PIN}
+    DCM120_CAN_INT_PIN=${DCM120_CAN_INT_PIN}
     DCM120_ESC_RELAY_ENABLED=$<BOOL:${DCM120_ESC_RELAY_ENABLED}>
     DCM120_ESC_RELAY_ACTIVE_LEVEL=${DCM120_ESC_RELAY_ACTIVE_LEVEL}
     DCM120_ESC_START_PRESS_US=${DCM120_ESC_START_PRESS_US}

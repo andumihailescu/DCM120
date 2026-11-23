@@ -64,8 +64,7 @@ MCP2515::ERROR MCP2515::reset(void)
     setRegister(MCP_RXB0CTRL, 0);
     setRegister(MCP_RXB1CTRL, 0);
 
-    // DCM120 polls CANINTF through READ STATUS; no MCP2515 INT GPIO is wired.
-    // Keep the physical INT output deasserted until interrupt service exists.
+    // Keep INT inactive during controller setup.
     setRegister(MCP_CANINTE, 0);
 
     // receives all valid messages using either Standard or Extended Identifiers that
@@ -709,6 +708,23 @@ MCP2515::ERROR MCP2515::sendMessage(const struct can_frame *frame)
     return ERROR_ALLTXBUSY;
 }
 
+uint8_t MCP2515::readTransmitControl(const TXBn txbn)
+{
+    if (txbn != TXB0 && txbn != TXB1 && txbn != TXB2)
+    {
+        return 0xFFu;
+    }
+    return readRegister(TXB[txbn].CTRL);
+}
+
+void MCP2515::cancelTransmit(const TXBn txbn)
+{
+    if (txbn == TXB0 || txbn == TXB1 || txbn == TXB2)
+    {
+        modifyRegister(TXB[txbn].CTRL, TXB_TXREQ, 0u);
+    }
+}
+
 MCP2515::ERROR MCP2515::readMessage(const RXBn rxbn, struct can_frame *frame)
 {
     if (frame == nullptr)
@@ -833,6 +849,13 @@ void MCP2515::clearInterrupts(void)
 uint8_t MCP2515::getInterruptMask(void)
 {
     return readRegister(MCP_CANINTE);
+}
+
+bool MCP2515::enableReceiveInterrupts()
+{
+    constexpr uint8_t receiveMask = CANINTF_RX0IF | CANINTF_RX1IF;
+    setRegister(MCP_CANINTE, receiveMask);
+    return getInterruptMask() == receiveMask;
 }
 
 void MCP2515::clearTXInterrupts(void)

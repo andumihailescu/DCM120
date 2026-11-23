@@ -37,8 +37,12 @@
 #define DCM120_CAN_TX_PIN 19
 #endif
 
+#ifndef DCM120_CAN_INT_PIN
+#define DCM120_CAN_INT_PIN 20
+#endif
+
 #ifndef DCM120_ESC_RELAY_PIN
-#define DCM120_ESC_RELAY_PIN 20
+#define DCM120_ESC_RELAY_PIN 21
 #endif
 #ifndef DCM120_ESC_RELAY_ENABLED
 #define DCM120_ESC_RELAY_ENABLED 1
@@ -79,6 +83,7 @@ namespace DCM120Config
         inline constexpr unsigned int CanCs = DCM120_CAN_CS_PIN;
         inline constexpr unsigned int CanSck = DCM120_CAN_SCK_PIN;
         inline constexpr unsigned int CanTx = DCM120_CAN_TX_PIN;
+        inline constexpr unsigned int CanInterrupt = DCM120_CAN_INT_PIN;
         inline constexpr unsigned int EscRelay = DCM120_ESC_RELAY_PIN;
     }
 
@@ -158,6 +163,11 @@ namespace DCM120Config
     static_assert(Pins::CanCs < 30u);
     static_assert(Pins::CanSck < 30u);
     static_assert(Pins::CanTx < 30u);
+    static_assert(Pins::CanInterrupt < 30u && Pins::CanInterrupt != Pins::SpeedInput &&
+        Pins::CanInterrupt != Pins::EscOutput && Pins::CanInterrupt != Pins::EscDirection &&
+        Pins::CanInterrupt != Pins::CanRx && Pins::CanInterrupt != Pins::CanCs &&
+        Pins::CanInterrupt != Pins::CanSck && Pins::CanInterrupt != Pins::CanTx &&
+        Pins::CanInterrupt != Pins::EscRelay, "CAN INT GPIO conflicts with another signal or is invalid");
 
     // EscOutput instances configure an entire PWM slice during init. Keep the
     // independent throttle and direction outputs on separate slices so one

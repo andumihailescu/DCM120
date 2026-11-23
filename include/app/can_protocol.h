@@ -9,6 +9,10 @@ namespace DCMProtocol
 {
     inline constexpr uint16_t ResponseCanId = 0x120;
     inline constexpr uint16_t CommandCanId = 0x121;
+    // Project-selected physical diagnostics IDs for the isolated DCM120 bench.
+    inline constexpr uint16_t UdsRequestCanId = 0x7E0;
+    inline constexpr uint16_t UdsResponseCanId = 0x7E8;
+    inline constexpr uint8_t BenchMultiframeMarker = 0x7E;
 
     enum class CommandId : uint8_t
     {

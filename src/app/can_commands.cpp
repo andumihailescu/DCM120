@@ -1,92 +1,81 @@
 #include "app/can_commands.h"
 
-#include <stddef.h>
-#include <stdint.h>
-
 #include "app/can_protocol.h"
 #include "app/app.h"
 #include "mcp2515/can.h"
 
-namespace
-{
-    constexpr uint8_t CommandPrefixLength = 1u;
-
-    bool handleSoftwareVersion(const can_frame &frame, App &app)
-    {
-        constexpr uint8_t requestDlc = CommandPrefixLength + DCMProtocol::SoftwareVersionRequestPayloadLength;
-        if (frame.can_dlc != requestDlc)
-        {
-            return false;
-        }
-
-        return app.sendSoftwareVersionResponse();
-    }
-
-    bool handleSetVehicleState(const can_frame &frame, App &app)
-    {
-        constexpr uint8_t vehicleStateDlc = CommandPrefixLength + DCMProtocol::VehicleStatePayloadLength;
-
-        if (frame.can_dlc != vehicleStateDlc)
-        {
-            return false;
-        }
-
-        // Protocol field indices are relative to the payload, after command ID.
-        constexpr size_t driveModeIndex = CommandPrefixLength + static_cast<size_t>(DCMProtocol::VehicleStateField::DriveMode);
-        app.setDriveMode(DCMProtocol::decodeDriveMode(frame.data[driveModeIndex]));
-        return true;
-    }
-
-    bool handleSetPwmTelemetry(const can_frame &frame, App &app)
-    {
-        if (frame.can_dlc != DCMProtocol::PwmTelemetryRequestDlc ||
-            frame.data[1] > 1u)
-        {
-            return false;
-        }
-
-        app.setPwmTelemetryEnabled(frame.data[1] == 1u);
-        return true;
-    }
-
-    bool handleEscPowerButton(
-        const can_frame &frame, App &app, EscPowerButtonAction action)
-    {
-        if (frame.can_dlc != DCMProtocol::EscPowerButtonRequestDlc)
-        {
-            return false;
-        }
-        return app.requestEscPowerButton(action);
-    }
-}
-
 namespace DCMCommandDispatcher
 {
-    bool dispatch(const can_frame &frame, App &app)
+    CommandStatus dispatchMessage(const uint8_t *data, uint8_t length, App &app, CommandResponse &response)
     {
-        // The full ID comparison rejects extended, RTR and error aliases.
-        // Validate the shared frame envelope before reading the command byte.
-        if (frame.can_id != DCMProtocol::CommandCanId ||
-            frame.can_dlc < CommandPrefixLength ||
-            frame.can_dlc > CAN_MAX_DLEN)
+        response = {};
+        if (data == nullptr || length == 0u || length > 48u)
         {
-            return false;
+            return CommandStatus::InvalidRequest;
         }
-
-        switch (static_cast<DCMProtocol::CommandId>(frame.data[0]))
+        switch (static_cast<DCMProtocol::CommandId>(data[0]))
         {
         case DCMProtocol::CommandId::SoftwareVersion:
-            return handleSoftwareVersion(frame, app);
+            if (length != 1u)
+            {
+                return CommandStatus::InvalidRequest;
+            }
+            response.data = app.softwareVersionBytes();
+            response.length = DCMProtocol::SoftwareVersionResponseDlc;
+            return CommandStatus::Accepted;
         case DCMProtocol::CommandId::SetVehicleState:
-            return handleSetVehicleState(frame, app);
+            if (length != 2u)
+            {
+                return CommandStatus::InvalidRequest;
+            }
+            app.setDriveMode(DCMProtocol::decodeDriveMode(data[1]));
+            return CommandStatus::Accepted;
         case DCMProtocol::CommandId::SetPwmTelemetry:
-            return handleSetPwmTelemetry(frame, app);
+            if (length != 2u || data[1] > 1u)
+            {
+                return CommandStatus::InvalidRequest;
+            }
+            app.setPwmTelemetryEnabled(data[1] == 1u);
+            return CommandStatus::Accepted;
         case DCMProtocol::CommandId::StartEsc:
-            return handleEscPowerButton(frame, app, EscPowerButtonAction::Start);
         case DCMProtocol::CommandId::StopEsc:
-            return handleEscPowerButton(frame, app, EscPowerButtonAction::Stop);
+        {
+            if (length != 1u)
+            {
+                return CommandStatus::InvalidRequest;
+            }
+            const EscPowerButtonAction action =
+                data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::StartEsc)
+                ? EscPowerButtonAction::Start : EscPowerButtonAction::Stop;
+            if (!app.requestEscPowerButton(action))
+            {
+                // STOP can select Neutral even when its relay press is rejected.
+                return CommandStatus::HandlerRejected;
+            }
+            return CommandStatus::Accepted;
+        }
         default:
+            return CommandStatus::InvalidRequest;
+        }
+    }
+
+    bool dispatch(const can_frame &frame, App &app)
+    {
+        if (frame.can_id != DCMProtocol::CommandCanId ||
+            frame.can_dlc == 0u || frame.can_dlc > CAN_MAX_DLEN)
+        {
             return false;
         }
+        CommandResponse response{};
+        const CommandStatus status = dispatchMessage(frame.data, frame.can_dlc, app, response);
+        if (status != CommandStatus::Accepted)
+        {
+            return false;
+        }
+        if (frame.data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::SoftwareVersion))
+        {
+            return app.sendSoftwareVersionResponse();
+        }
+        return true;
     }
 }

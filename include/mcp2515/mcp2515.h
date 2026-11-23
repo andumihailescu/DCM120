@@ -485,6 +485,9 @@ class MCP2515 {
         ERROR setFilter(const RXF num, const bool ext, const uint32_t ulData);
         ERROR sendMessage(const TXBn txbn, const struct can_frame *frame);
         ERROR sendMessage(const struct can_frame *frame);
+        // Project additions for nonblocking ownership of a selected TX buffer.
+        uint8_t readTransmitControl(const TXBn txbn);
+        void cancelTransmit(const TXBn txbn);
         ERROR readMessage(const RXBn rxbn, struct can_frame *frame);
         ERROR readMessage(struct can_frame *frame);
         bool checkReceive(void);
@@ -493,6 +496,7 @@ class MCP2515 {
         void clearRXnOVRFlags(void);
         uint8_t getInterrupts(void);
         uint8_t getInterruptMask(void);
+        bool enableReceiveInterrupts();
         void clearInterrupts(void);
         void clearTXInterrupts(void);
         uint8_t getStatus(void);
