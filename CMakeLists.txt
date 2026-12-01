@@ -39,17 +39,27 @@ set(DCM120_SOURCES
     DCM120.cpp
     src/app/app.cpp
     src/app/drive_controller.cpp
-    src/drivers/pwm_input.cpp
     src/drivers/esc_output.cpp
     src/drivers/esc_power_button_relay.cpp
     src/drivers/can_manager.cpp
     src/app/can_commands.cpp
     src/app/command_message_transport.cpp
     src/app/uds_diagnostic_server.cpp
+    src/app/nvm_store.cpp
+    src/drivers/nvm_flash.cpp
     src/mcp2515/mcp2515.cpp
 )
 
 add_executable(DCM120 ${DCM120_SOURCES})
+
+# The Pico 2 board definition retains the physical flash capacity. The linker
+# region excludes the final two sectors from every firmware loadable section.
+set(DCM120_NVM_FLASH_OFFSET 0x003FE000)
+set(DCM120_FLASH_LAYOUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/dcm120_flash_layout")
+file(GENERATE OUTPUT "${DCM120_FLASH_LAYOUT_DIR}/pico_flash_region.ld"
+    CONTENT "FLASH(rx) : ORIGIN = 0x10000000, LENGTH = ${DCM120_NVM_FLASH_OFFSET}\n")
+pico_add_linker_script_override_path(DCM120 "${DCM120_FLASH_LAYOUT_DIR}" FILES pico_flash_region.ld)
+target_compile_definitions(DCM120 PRIVATE DCM120_NVM_FLASH_OFFSET=${DCM120_NVM_FLASH_OFFSET})
 
 # Pinned upstream C implementation; application adapters remain C++17.
 add_library(dcm120_iso14229 STATIC third_party/iso14229/iso14229.c)
@@ -102,6 +112,8 @@ target_link_libraries(DCM120
         hardware_sync
         hardware_timer
         hardware_watchdog
+        hardware_flash
+        pico_flash
 )
 
 # Add the standard include files to the build
@@ -109,7 +121,6 @@ target_include_directories(DCM120 PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/include
 )
 
-set(DCM120_SPEED_INPUT_PIN 15 CACHE STRING "GPIO used for RC speed PWM input")
 set(DCM120_ESC_OUTPUT_PIN 14 CACHE STRING "GPIO used for ESC PWM output")
 set(DCM120_ESC_DIRECTION_PIN 13 CACHE STRING "GPIO used for ESC direction PWM output")
 set(DCM120_CAN_RX_PIN 16 CACHE STRING "MCP2515 SPI MISO GPIO")
@@ -131,7 +142,6 @@ set(DCM120_ESC_START_PRESS_US 100000 CACHE STRING "Software test START press dur
 set(DCM120_ESC_STOP_PRESS_US 2000000 CACHE STRING "Software test STOP press duration us; not manufacturer timing")
 
 target_compile_definitions(DCM120 PRIVATE
-    DCM120_SPEED_INPUT_PIN=${DCM120_SPEED_INPUT_PIN}
     DCM120_ESC_OUTPUT_PIN=${DCM120_ESC_OUTPUT_PIN}
     DCM120_ESC_DIRECTION_PIN=${DCM120_ESC_DIRECTION_PIN}
     DCM120_CAN_RX_PIN=${DCM120_CAN_RX_PIN}

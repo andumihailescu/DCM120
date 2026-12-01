@@ -487,6 +487,8 @@ class MCP2515 {
         ERROR sendMessage(const struct can_frame *frame);
         // Project additions for nonblocking ownership of a selected TX buffer.
         uint8_t readTransmitControl(const TXBn txbn);
+        void clearTransmitBuffer1Interrupt();
+        bool transmitBuffer1Completed();
         void cancelTransmit(const TXBn txbn);
         ERROR readMessage(const RXBn rxbn, struct can_frame *frame);
         ERROR readMessage(struct can_frame *frame);

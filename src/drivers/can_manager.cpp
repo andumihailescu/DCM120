@@ -200,6 +200,12 @@ bool CANManager::sendUdsFrame(const uint8_t *data, uint8_t length)
     frame.can_id = DCMProtocol::UdsResponseCanId;
     frame.can_dlc = length;
     std::memcpy(frame.data, data, length);
+    m_can.clearTransmitBuffer1Interrupt();
+    if (m_can.transmitBuffer1Completed())
+    {
+        m_last_error = MCP2515::ERROR_FAILTX;
+        return false;
+    }
     // Claim before queueing: even a failed driver return may leave TX pending.
     m_udsTransmitOwned = true;
     m_last_error = m_can.sendMessage(MCP2515::TXB1, &frame);
@@ -220,6 +226,10 @@ CANManager::UdsTransmitStatus CANManager::udsTransmitStatus()
     if ((control & TransmitRequestMask) != 0u)
     {
         return UdsTransmitStatus::Pending;
+    }
+    if (!m_can.transmitBuffer1Completed())
+    {
+        return UdsTransmitStatus::Failed;
     }
     m_udsTransmitOwned = false;
     return UdsTransmitStatus::Complete;

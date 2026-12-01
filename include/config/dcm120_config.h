@@ -2,16 +2,14 @@
 
 #include <stdint.h>
 
-#include "config/build_calendar.h"
-
 // Single application-version tuple used by firmware and CMake metadata.
 #define DCM120_SOFTWARE_VERSION_MAJOR 0
 #define DCM120_SOFTWARE_VERSION_MINOR 1
 #define DCM120_SOFTWARE_VERSION_PATCH 0
 
-#ifndef DCM120_SPEED_INPUT_PIN
-#define DCM120_SPEED_INPUT_PIN 15
-#endif
+// ISO build week and last two digits of the ISO week-year, in hex.
+#define DCM120_SOFTWARE_VERSION_ISO_WEEK 0x2FU       // Week 47
+#define DCM120_SOFTWARE_VERSION_ISO_YEAR_SHORT 0x1AU // Year 26
 
 #ifndef DCM120_ESC_OUTPUT_PIN
 #define DCM120_ESC_OUTPUT_PIN 14
@@ -68,14 +66,16 @@ namespace DCM120Config
         inline constexpr uint8_t Major = DCM120_SOFTWARE_VERSION_MAJOR;
         inline constexpr uint8_t Minor = DCM120_SOFTWARE_VERSION_MINOR;
         inline constexpr uint8_t Patch = DCM120_SOFTWARE_VERSION_PATCH;
-        inline constexpr uint8_t IsoWeek = BuildCalendar::Week;
-        inline constexpr uint16_t IsoYear = BuildCalendar::Year;
-        inline constexpr uint8_t IsoYearShort = BuildCalendar::YearShort;
+        inline constexpr uint8_t IsoWeek{DCM120_SOFTWARE_VERSION_ISO_WEEK};
+        inline constexpr uint8_t IsoYearShort{DCM120_SOFTWARE_VERSION_ISO_YEAR_SHORT};
+        inline constexpr uint16_t IsoYear = static_cast<uint16_t>(2000U + IsoYearShort);
+
+        static_assert(IsoWeek >= 0x01U && IsoWeek <= 0x35U, "ISO build week must be 1..53");
+        static_assert(IsoYearShort <= 0x63U, "Short ISO build year must be 0..99");
     }
 
     namespace Pins
     {
-        inline constexpr unsigned int SpeedInput = DCM120_SPEED_INPUT_PIN;
         inline constexpr unsigned int EscOutput = DCM120_ESC_OUTPUT_PIN;
         inline constexpr unsigned int EscDirection =
             DCM120_ESC_DIRECTION_PIN;
@@ -93,7 +93,6 @@ namespace DCM120Config
         inline constexpr uint16_t NeutralPulseUs = 1500;
         inline constexpr uint16_t MaximumPulseUs = 2100;
         inline constexpr uint32_t FramePeriodUs = 20000;
-        inline constexpr uint32_t SignalTimeoutUs = 100000;
 
         static_assert(MinimumPulseUs < NeutralPulseUs);
         static_assert(NeutralPulseUs < MaximumPulseUs);
@@ -102,6 +101,7 @@ namespace DCM120Config
 
     namespace Can
     {
+        inline constexpr uint32_t ThrottleTimeoutUs = 100000u;
         inline constexpr uint32_t SpiClockHz = 10000000;
         inline constexpr uint32_t RetryIntervalUs = 1000000;
         inline constexpr uint8_t FramesPerUpdate = 8;
@@ -121,25 +121,20 @@ namespace DCM120Config
         inline constexpr uint32_t StopPressUs = DCM120_ESC_STOP_PRESS_US;
         static_assert(DCM120_ESC_RELAY_ENABLED == 0 || DCM120_ESC_RELAY_ENABLED == 1);
         static_assert(!Enabled || DCM120_ESC_RELAY_ACTIVE_LEVEL == 0 || DCM120_ESC_RELAY_ACTIVE_LEVEL == 1,
-            "Verify the actual relay/interface polarity before enabling");
+                      "Verify the actual relay/interface polarity before enabling");
         static_assert(!Enabled || (StartPressUs > 0u && StopPressUs > StartPressUs && StopPressUs < 0x80000000u),
-            "Configure verified bounded short/start and longer/stop press durations");
+                      "Configure verified bounded short/start and longer/stop press durations");
     }
 
     static_assert(Pins::EscRelay == 20u || Pins::EscRelay == 21u ||
-                  Pins::EscRelay == 22u || (Pins::EscRelay >= 26u && Pins::EscRelay <= 28u),
+                      Pins::EscRelay == 22u || (Pins::EscRelay >= 26u && Pins::EscRelay <= 28u),
                   "Relay signal must use an exposed Pico 2 GPIO >=20");
-    static_assert(Pins::EscRelay != Pins::SpeedInput && Pins::EscRelay != Pins::EscOutput &&
-                  Pins::EscRelay != Pins::EscDirection && Pins::EscRelay != Pins::CanRx &&
-                  Pins::EscRelay != Pins::CanCs && Pins::EscRelay != Pins::CanSck &&
-                  Pins::EscRelay != Pins::CanTx, "Relay GPIO conflicts with another configured signal");
+    static_assert(Pins::EscRelay != Pins::EscOutput &&
+                      Pins::EscRelay != Pins::EscDirection && Pins::EscRelay != Pins::CanRx &&
+                      Pins::EscRelay != Pins::CanCs && Pins::EscRelay != Pins::CanSck &&
+                      Pins::EscRelay != Pins::CanTx,
+                  "Relay GPIO conflicts with another configured signal");
 
-    static_assert(Pins::SpeedInput != Pins::EscOutput);
-    static_assert(Pins::SpeedInput != Pins::EscDirection);
-    static_assert(Pins::SpeedInput != Pins::CanRx);
-    static_assert(Pins::SpeedInput != Pins::CanCs);
-    static_assert(Pins::SpeedInput != Pins::CanSck);
-    static_assert(Pins::SpeedInput != Pins::CanTx);
     static_assert(Pins::EscOutput != Pins::EscDirection);
     static_assert(Pins::EscOutput != Pins::CanRx);
     static_assert(Pins::EscOutput != Pins::CanCs);
@@ -156,18 +151,18 @@ namespace DCM120Config
     static_assert(Pins::CanCs != Pins::CanTx);
     static_assert(Pins::CanSck != Pins::CanTx);
 
-    static_assert(Pins::SpeedInput < 30u);
     static_assert(Pins::EscOutput < 30u);
     static_assert(Pins::EscDirection < 30u);
     static_assert(Pins::CanRx < 30u);
     static_assert(Pins::CanCs < 30u);
     static_assert(Pins::CanSck < 30u);
     static_assert(Pins::CanTx < 30u);
-    static_assert(Pins::CanInterrupt < 30u && Pins::CanInterrupt != Pins::SpeedInput &&
-        Pins::CanInterrupt != Pins::EscOutput && Pins::CanInterrupt != Pins::EscDirection &&
-        Pins::CanInterrupt != Pins::CanRx && Pins::CanInterrupt != Pins::CanCs &&
-        Pins::CanInterrupt != Pins::CanSck && Pins::CanInterrupt != Pins::CanTx &&
-        Pins::CanInterrupt != Pins::EscRelay, "CAN INT GPIO conflicts with another signal or is invalid");
+    static_assert(Pins::CanInterrupt < 30u &&
+                      Pins::CanInterrupt != Pins::EscOutput && Pins::CanInterrupt != Pins::EscDirection &&
+                      Pins::CanInterrupt != Pins::CanRx && Pins::CanInterrupt != Pins::CanCs &&
+                      Pins::CanInterrupt != Pins::CanSck && Pins::CanInterrupt != Pins::CanTx &&
+                      Pins::CanInterrupt != Pins::EscRelay,
+                  "CAN INT GPIO conflicts with another signal or is invalid");
 
     // EscOutput instances configure an entire PWM slice during init. Keep the
     // independent throttle and direction outputs on separate slices so one

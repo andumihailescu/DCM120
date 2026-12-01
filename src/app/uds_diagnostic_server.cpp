@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "app/can_protocol.h"
+#include "config/persistent_data_keys.h"
 #include "config/dcm120_config.h"
 #include "iso14229.h"
 #include "pico/time.h"
@@ -12,12 +13,17 @@ namespace
 {
     constexpr size_t TransmitQueueCapacity = 4u;
     constexpr uint32_t TransmitTimeoutUs = 100000u;
+    constexpr uint32_t VinPendingTimeoutUs = 250000u;
+    constexpr uint8_t EcuReset = 0x11u;
+    constexpr uint8_t EcuResetPositiveResponse = 0x51u;
+    constexpr uint8_t HardReset = 0x01u;
+    constexpr uint8_t SuppressedHardReset = 0x81u;
     constexpr uint8_t ReadDataByIdentifier = 0x22u;
     constexpr uint8_t WriteDataByIdentifier = 0x2Eu;
     constexpr uint16_t VinDid = 0xF190u;
     constexpr uint16_t SoftwareVersionDid = 0xF151u;
     constexpr uint16_t DiagnosticSessionDid = 0xF186u;
-    constexpr uint16_t VinLength = 17u;
+    constexpr uint16_t VinLength = static_cast<uint16_t>(DcmPersistentData::VinSize);
     constexpr uint16_t SoftwareVersionLength = 5u;
     constexpr std::array<uint8_t, SoftwareVersionLength> SoftwareVersion{
         DCM120Config::SoftwareVersion::Major, DCM120Config::SoftwareVersion::Minor,
@@ -26,7 +32,7 @@ namespace
 
     bool isSupportedService(uint8_t service)
     {
-        return service == 0x10u || service == 0x3Eu ||
+        return service == 0x10u || service == EcuReset || service == 0x3Eu ||
             service == ReadDataByIdentifier || service == WriteDataByIdentifier;
     }
 
@@ -36,6 +42,8 @@ namespace
         uint8_t length = 0u;
     };
 
+    enum class HardResetState { Idle, AwaitingResponse, Ready };
+
     struct DiagnosticRuntime
     {
         UDSServer_t server{};
@@ -44,7 +52,14 @@ namespace
         UDSErr_t (*sendUpstream)(UDSTp_t *, const uint8_t *, size_t, const UDSSDU_t *) = nullptr;
         std::array<QueuedFrame, TransmitQueueCapacity> queue{};
         std::array<uint8_t, VinLength> vin{};
-        bool vinConfigured = false;
+        UdsDiagnosticServer::NvmWriteAccess nvmAccess{};
+        uint32_t vinWriteStartedUs = 0u;
+        bool vinWritePending = false;
+        bool vinPendingReplySent = false;
+        bool vinWriteCancelled = false;
+        bool vinFlashWorkAllowed = false;
+        bool hardResetAllowed = false;
+        HardResetState hardResetState = HardResetState::Idle;
         CANManager *can = nullptr;
         size_t head = 0u;
         size_t count = 0u;
@@ -57,6 +72,26 @@ namespace
 
     DiagnosticRuntime runtime{};
 
+    void cancelUnconfirmedHardReset()
+    {
+        if (runtime.hardResetState == HardResetState::AwaitingResponse)
+        {
+            runtime.hardResetState = HardResetState::Idle;
+            runtime.server.ecuResetScheduled = 0u;
+            runtime.server.notReadyToReceive = false;
+        }
+    }
+
+    void finishVinWrite()
+    {
+        if (runtime.vinWritePending)
+        {
+            runtime.vinWritePending = false;
+            runtime.vinPendingReplySent = false;
+            runtime.nvmAccess.release(runtime.nvmAccess.context);
+        }
+    }
+
     UDSErr_t readIdentifier(UDSServer_t *server, const UDSRDBIArgs_t &args)
     {
         // This profile accepts one DID per request.
@@ -67,10 +102,6 @@ namespace
         switch (args.dataId)
         {
         case VinDid:
-            if (!runtime.vinConfigured)
-            {
-                return UDS_NRC_ConditionsNotCorrect;
-            }
             return static_cast<UDSErr_t>(args.copy(server, runtime.vin.data(), VinLength));
         case SoftwareVersionDid:
             return static_cast<UDSErr_t>(args.copy(server, SoftwareVersion.data(), SoftwareVersionLength));
@@ -106,9 +137,43 @@ namespace
                 return UDS_NRC_RequestOutOfRange;
             }
         }
-        std::memcpy(runtime.vin.data(), args.data, VinLength);
-        runtime.vinConfigured = true;
-        return UDS_OK;
+        if (!runtime.vinWritePending)
+        {
+            const auto &access = runtime.nvmAccess;
+            if (access.acquire == nullptr || access.release == nullptr || access.write == nullptr ||
+                !access.acquire(access.context))
+            {
+                return UDS_NRC_ConditionsNotCorrect;
+            }
+            runtime.vinWritePending = true;
+            runtime.vinWriteCancelled = false;
+            runtime.vinWriteStartedUs = time_us_32();
+        }
+        if (runtime.vinWriteCancelled)
+        {
+            finishVinWrite();
+            return UDS_NRC_ConditionsNotCorrect;
+        }
+        // The library re-evaluates the request after a pending response.
+        // Do not interrupt XIP until the NRC 78 has completed CAN transmission.
+        if (!runtime.vinPendingReplySent || !runtime.vinFlashWorkAllowed)
+        {
+            if (time_us_32() - runtime.vinWriteStartedUs >= VinPendingTimeoutUs)
+            {
+                finishVinWrite();
+                return UDS_NRC_GeneralProgrammingFailure;
+            }
+            return UDS_NRC_RequestCorrectlyReceived_ResponsePending;
+        }
+        const auto &access = runtime.nvmAccess;
+        const bool stored = access.write(access.context, DcmPersistentData::VinKey, args.data, args.len)
+            == NvmStore::WriteResult::Stored;
+        if (stored)
+        {
+            std::memcpy(runtime.vin.data(), args.data, runtime.vin.size());
+        }
+        finishVinWrite();
+        return stored ? UDS_OK : UDS_NRC_GeneralProgrammingFailure;
     }
 
     UDSErr_t onDiagnosticEvent(UDSServer_t *server, UDSEvent_t event, void *argument)
@@ -132,6 +197,27 @@ namespace
         {
             return readIdentifier(server, *static_cast<const UDSRDBIArgs_t *>(argument));
         }
+        if (event == UDS_EVT_EcuReset)
+        {
+            if (server->r.recv_len != 2u)
+            {
+                return UDS_NRC_IncorrectMessageLengthOrInvalidFormat;
+            }
+            // Validate the raw subfunction. The library masks off bit 6 as well as bit 7.
+            const uint8_t subfunction = server->r.recv_buf[1];
+            if (subfunction != HardReset && subfunction != SuppressedHardReset)
+            {
+                return UDS_NRC_SubFunctionNotSupported;
+            }
+            if (!runtime.hardResetAllowed || runtime.vinWritePending || runtime.cancelling || runtime.count != 0u ||
+                runtime.transport.phys_link.send_status == ISOTP_SEND_STATUS_INPROGRESS)
+            {
+                return UDS_NRC_ConditionsNotCorrect;
+            }
+            runtime.hardResetState = subfunction == HardReset ? HardResetState::AwaitingResponse :
+                HardResetState::Ready;
+            return UDS_OK;
+        }
         if (event == UDS_EVT_WriteDataByIdent && argument != nullptr)
         {
             return writeIdentifier(*static_cast<const UDSWDBIArgs_t *>(argument));
@@ -140,7 +226,7 @@ namespace
         {
             return UDS_OK;
         }
-        // No reset, security, programming or actuator service callbacks.
+        // No security, programming or actuator service callbacks.
         return UDS_NRC_GeneralReject;
     }
 
@@ -171,7 +257,12 @@ namespace
             const uint8_t rejection[] = {data[0], data[1], UDS_NRC_GeneralReject};
             return runtime.sendUpstream(transport, rejection, sizeof(rejection), information);
         }
-        return runtime.sendUpstream(transport, data, length, information);
+        const UDSErr_t result = runtime.sendUpstream(transport, data, length, information);
+        if (result != UDS_OK && length == 2u && data[0] == EcuResetPositiveResponse && data[1] == HardReset)
+        {
+            cancelUnconfirmedHardReset();
+        }
+        return result;
     }
 
     bool initializeTransport()
@@ -201,6 +292,8 @@ namespace
         runtime.server.notReadyToReceive = false;
         runtime.server.r.recv_len = 0u;
         runtime.server.r.send_len = 0u;
+        cancelUnconfirmedHardReset();
+        finishVinWrite();
         runtime.initialized = initializeTransport();
         runtime.cancelling = false;
     }
@@ -224,6 +317,19 @@ namespace
             const auto status = runtime.can->udsTransmitStatus();
             if (status == CANManager::UdsTransmitStatus::Complete)
             {
+                const QueuedFrame &frame = runtime.queue[runtime.head];
+                if (runtime.hardResetState == HardResetState::AwaitingResponse && frame.length == 3u &&
+                    frame.data[0] == 0x02u && frame.data[1] == EcuResetPositiveResponse && frame.data[2] == HardReset)
+                {
+                    runtime.hardResetState = HardResetState::Ready;
+                }
+                if (runtime.vinWritePending && frame.length == 4u &&
+                    frame.data[0] == 0x03u && frame.data[1] == 0x7Fu &&
+                    frame.data[2] == WriteDataByIdentifier &&
+                    frame.data[3] == UDS_NRC_RequestCorrectlyReceived_ResponsePending)
+                {
+                    runtime.vinPendingReplySent = true;
+                }
                 runtime.head = (runtime.head + 1u) % TransmitQueueCapacity;
                 --runtime.count;
                 runtime.awaitingTransmit = false;
@@ -304,13 +410,25 @@ extern "C" int isotp_user_send_can(
 
 bool UdsDiagnosticServer::init(CANManager &can)
 {
+    return init(can, {});
+}
+
+bool UdsDiagnosticServer::init(CANManager &can, NvmWriteAccess access)
+{
     controller = &can;
     runtime.initialized = false;
     runtime.can = &can;
     runtime.head = 0u;
     runtime.count = 0u;
     runtime.failures = 0u;
-    runtime.vinConfigured = false;
+    runtime.nvmAccess = access;
+    runtime.vinWritePending = false;
+    runtime.vinPendingReplySent = false;
+    runtime.hardResetState = HardResetState::Idle;
+    if (!DcmPersistentData::Store.read(DcmPersistentData::VinKey, runtime.vin.data(), runtime.vin.size()))
+    {
+        runtime.vin.fill(0u);
+    }
     runtime.awaitingTransmit = false;
     runtime.cancelling = !can.cancelUdsTransmit();
     if (runtime.cancelling || UDSServerInit(&runtime.server) != UDS_OK)
@@ -324,7 +442,7 @@ bool UdsDiagnosticServer::init(CANManager &can)
 
 void UdsDiagnosticServer::receive(const can_frame &frame)
 {
-    if (controller != runtime.can || !runtime.initialized || runtime.cancelling ||
+    if (controller != runtime.can || !runtime.initialized || runtime.cancelling || hardResetPending() ||
         frame.can_id != DCMProtocol::UdsRequestCanId ||
         frame.can_dlc == 0u || frame.can_dlc > CAN_MAX_DLEN)
     {
@@ -333,7 +451,12 @@ void UdsDiagnosticServer::receive(const can_frame &frame)
     isotp_on_can_message(&runtime.transport.phys_link, frame.data, frame.can_dlc);
 }
 
-void UdsDiagnosticServer::update()
+void UdsDiagnosticServer::cancelPendingVinWrite()
+{
+    runtime.vinWriteCancelled = runtime.vinWritePending;
+}
+
+void UdsDiagnosticServer::update(bool allowVinFlashWork, bool allowHardReset)
 {
     if (controller != runtime.can || !runtime.initialized)
     {
@@ -342,9 +465,23 @@ void UdsDiagnosticServer::update()
     serviceTransmit();
     // S3 continues while a failed hardware cancellation is quarantined.
     // The send callback rejects work until cancellation has completed.
+    runtime.vinFlashWorkAllowed = allowVinFlashWork;
+    runtime.hardResetAllowed = allowHardReset;
     UDSServerPoll(&runtime.server);
     runtime.server.fn = onDiagnosticEvent;
+    // TXB1 completion, rather than the library's millisecond timer, authorizes reboot.
+    runtime.server.ecuResetScheduled = 0u;
     serviceTransmit();
+}
+
+bool UdsDiagnosticServer::hardResetPending() const
+{
+    return controller == runtime.can && runtime.initialized && runtime.hardResetState != HardResetState::Idle;
+}
+
+bool UdsDiagnosticServer::hardResetReady() const
+{
+    return hardResetPending() && runtime.hardResetState == HardResetState::Ready;
 }
 
 uint8_t UdsDiagnosticServer::sessionType() const

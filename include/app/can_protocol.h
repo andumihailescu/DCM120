@@ -9,6 +9,9 @@ namespace DCMProtocol
 {
     inline constexpr uint16_t ResponseCanId = 0x120;
     inline constexpr uint16_t CommandCanId = 0x121;
+    inline constexpr uint16_t ControlAxesCanId = 0x130u;
+    inline constexpr uint8_t ControlAxesDlc = 2u;
+    inline constexpr size_t ThrottleByte = 1u;
     // Project-selected physical diagnostics IDs for the isolated DCM120 bench.
     inline constexpr uint16_t UdsRequestCanId = 0x7E0;
     inline constexpr uint16_t UdsResponseCanId = 0x7E8;

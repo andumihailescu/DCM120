@@ -1,11 +1,12 @@
 #include "app/app.h"
 
 #include "config/dcm120_config.h"
+#include "config/persistent_data_keys.h"
 #include "app/can_commands.h"
 #include "app/can_protocol.h"
-#include "app/throttle_input_validation.h"
 #include "hardware/spi.h"
 #include "hardware/gpio.h"
+#include "hardware/irq.h"
 #include "hardware/sync.h"
 #include "pico/time.h"
 
@@ -32,13 +33,13 @@ namespace
         gpio_pull_up(CanInterruptPin);
         gpio_acknowledge_irq(CanInterruptPin, GPIO_IRQ_EDGE_FALL);
         canReceiveRequested = false;
-        // The raw handler shares IO_IRQ_BANK0 with the existing PWM callback.
         if (!handlerRegistered)
         {
             gpio_add_raw_irq_handler(CanInterruptPin, onCanReceiveInterrupt);
             handlerRegistered = true;
         }
         gpio_set_irq_enabled(CanInterruptPin, GPIO_IRQ_EDGE_FALL, true);
+        irq_set_enabled(IO_IRQ_BANK0, true);
     }
 
     bool canReceiveWorkPending()
@@ -66,6 +67,10 @@ App::App()
 bool App::init()
 {
     initialized = false;
+    nvmWriteInhibited = false;
+    nvmWriteFinished = false;
+    neutralTracked = false;
+    throttleInput = {};
     escPowerButton.init(
         DCM120Config::Pins::EscRelay,
         DCM120Config::EscRelay::Enabled,
@@ -91,19 +96,18 @@ bool App::init()
         return false;
     }
 
-    if (!speedInput.init(
-            DCM120Config::Pins::SpeedInput,
-            DCM120Config::RcPwm::MinimumPulseUs,
-            DCM120Config::RcPwm::MaximumPulseUs))
-    {
-        drive.setMode(DriveMode::Neutral);
-        return false;
-    }
-
     initCanReceiveInterrupt();
     canReady = can.init();
     commandTransport.reset(can);
-    static_cast<void>(diagnosticServer.init(can));
+    const UdsDiagnosticServer::NvmWriteAccess inhibit{
+        this,
+        [](void *context) { return static_cast<App *>(context)->acquireNvmWriteInhibit(); },
+        [](void *context) { static_cast<App *>(context)->nvmWriteFinished = true; },
+        [](void *context, NvmStore::Key key, const uint8_t *data, size_t size) {
+            return static_cast<App *>(context)->writePersistentData(key, data, size);
+        },
+    };
+    static_cast<void>(diagnosticServer.init(can, inhibit));
     lastCanInitAttemptUs = time_us_32();
     initialized = true;
     return true;
@@ -111,27 +115,34 @@ bool App::init()
 
 void App::update()
 {
-    const PwmInput::Sample input = speedInput.sample(
-        DCM120Config::RcPwm::SignalTimeoutUs);
-    // Read time after the IRQ-protected snapshot so lastUpdateUs can never be
-    // newer than nowUs because of an edge arriving between the two reads.
-    const uint32_t nowUs = time_us_32();
-    const uint16_t requestedPulseUs =
-        ThrottleInputValidation::selectOutputPulse(
-            input,
-            nowUs,
-            DCM120Config::RcPwm::SignalTimeoutUs,
-            DCM120Config::RcPwm::NeutralPulseUs);
+    // Apply expiry before servicing any work that can delay the loop.
+    const uint64_t nowUs = time_us_64();
+    drive.setThrottleRequestUs(throttleInput.pulseUs(nowUs), static_cast<uint32_t>(nowUs));
+    trackSettledNeutral();
 
-    drive.setThrottleRequestUs(requestedPulseUs, nowUs);
-
-    serviceCan();
+    const bool receiveDrained = serviceCan();
     serviceCommandTransport();
-    diagnosticServer.update();
+    serviceDiagnostics(receiveDrained);
     // Process all received commands while the relay is still busy, including
     // at its release boundary, so a same-batch drive request stays inhibited.
     escPowerButton.update(time_us_32());
     servicePwmTelemetry();
+}
+
+bool App::hardResetReady() const
+{
+    return diagnosticServer.hardResetReady() && !escPowerButton.busy();
+}
+
+void App::serviceDiagnostics(bool receiveDrained)
+{
+    const bool resetWasPending = diagnosticServer.hardResetPending();
+    diagnosticServer.update(receiveDrained, initialized && !nvmWriteInhibited && hasSettledNeutral());
+    if (resetWasPending != diagnosticServer.hardResetPending())
+    {
+        throttleInput = {};
+        commandTransport.reset(can);
+    }
 }
 
 void App::setPwmTelemetryEnabled(bool enabled)
@@ -170,16 +181,21 @@ void App::servicePwmTelemetry()
 
 void App::setDriveMode(DriveMode mode)
 {
-    if (escPowerButton.busy())
+    if (escPowerButton.busy() || nvmWriteInhibited || diagnosticServer.hardResetPending())
     {
         return;
     }
     drive.setMode(mode);
+    if (drive.mode() != DriveMode::Neutral)
+    {
+        neutralTracked = false;
+    }
 }
 
 bool App::requestEscPowerButton(EscPowerButtonAction action)
 {
-    if (!initialized)
+    if (!initialized || (action == EscPowerButtonAction::Start &&
+        (nvmWriteInhibited || diagnosticServer.hardResetPending())))
     {
         return false;
     }
@@ -187,6 +203,7 @@ bool App::requestEscPowerButton(EscPowerButtonAction action)
     // or disabled relay configuration prevents another physical button press.
     if (action == EscPowerButtonAction::Stop)
     {
+        diagnosticServer.cancelPendingVinWrite();
         drive.setMode(DriveMode::Neutral);
     }
     if (action == EscPowerButtonAction::Start &&
@@ -204,6 +221,62 @@ bool App::requestEscPowerButton(EscPowerButtonAction action)
     // Timestamp only after the neutral compare write. A whole PWM period plus
     // neutral pulse width allows a fresh neutral pulse to finish before press.
     return escPowerButton.request(action, time_us_32());
+}
+
+void App::trackSettledNeutral()
+{
+    if (drive.mode() != DriveMode::Neutral || drive.transitionInProgress() ||
+        drive.throttlePulseUs() != DCM120Config::RcPwm::NeutralPulseUs || escPowerButton.busy())
+    {
+        neutralTracked = false;
+    }
+    else if (!neutralTracked)
+    {
+        neutralSinceUs = time_us_64();
+        neutralTracked = true;
+    }
+}
+
+bool App::hasSettledNeutral()
+{
+    constexpr uint32_t NeutralSettlingUs = DCM120Config::RcPwm::FramePeriodUs +
+        DCM120Config::RcPwm::NeutralPulseUs;
+    trackSettledNeutral();
+    return neutralTracked && time_us_64() - neutralSinceUs >= NeutralSettlingUs;
+}
+
+bool App::acquireNvmWriteInhibit()
+{
+    if (!initialized || nvmWriteInhibited || diagnosticServer.hardResetPending() || !hasSettledNeutral())
+    {
+        return false;
+    }
+    nvmWriteInhibited = true;
+    nvmWriteFinished = false;
+    // The controller can queue axes while flash suspends foreground service.
+    throttleInput = {};
+    commandTransport.reset(can);
+    return true;
+}
+
+void App::releaseNvmWriteInhibitAfterCanDrain()
+{
+    if (nvmWriteFinished)
+    {
+        // Discard any command assembled during the inhibited interval.
+        commandTransport.reset(can);
+        nvmWriteFinished = false;
+        nvmWriteInhibited = false;
+    }
+}
+
+NvmStore::WriteResult App::writePersistentData(NvmStore::Key key, const uint8_t *data, size_t size)
+{
+    if (!nvmWriteInhibited || nvmWriteFinished)
+    {
+        return NvmStore::WriteResult::FlashFailure;
+    }
+    return DcmPersistentData::Store.write(key, data, size);
 }
 
 DriveMode App::driveMode() const
@@ -264,7 +337,7 @@ void App::serviceCommandTransport()
     }
 }
 
-void App::serviceCan()
+bool App::serviceCan()
 {
     if (!canReady)
     {
@@ -274,7 +347,7 @@ void App::serviceCan()
         if (escPowerButton.busy() || drive.throttlePulseUs() !=
             DCM120Config::RcPwm::NeutralPulseUs)
         {
-            return;
+            return false;
         }
 
         const uint32_t nowUs = time_us_32();
@@ -286,12 +359,13 @@ void App::serviceCan()
             lastCanInitAttemptUs = time_us_32();
         }
 
-        return;
+        return false;
     }
 
     if (!canReceiveWorkPending())
     {
-        return;
+        releaseNvmWriteInhibitAfterCanDrain();
+        return true;
     }
 
     can_frame frame{};
@@ -304,7 +378,8 @@ void App::serviceCan()
         {
             if (can.lastError() == MCP2515::ERROR_NOMSG)
             {
-                break;
+                releaseNvmWriteInhibitAfterCanDrain();
+                return true;
             }
 
             // A malformed frame is discarded by the driver. Continue so a
@@ -312,10 +387,17 @@ void App::serviceCan()
             continue;
         }
 
-        if (frame.can_id == DCMProtocol::UdsRequestCanId)
+        if (frame.can_id == DCMProtocol::ControlAxesCanId && frame.can_dlc == DCMProtocol::ControlAxesDlc)
+        {
+            if (!nvmWriteInhibited && !diagnosticServer.hardResetPending())
+            {
+                throttleInput.receive(frame.data[DCMProtocol::ThrottleByte], time_us_64());
+            }
+        }
+        else if (frame.can_id == DCMProtocol::UdsRequestCanId)
         {
             diagnosticServer.receive(frame);
-            diagnosticServer.update();
+            serviceDiagnostics(false);
         }
         // Only complete, consumed v2 messages enter logical command dispatch.
         else if (frame.can_id == DCMProtocol::CommandCanId &&
@@ -342,4 +424,5 @@ void App::serviceCan()
             DCMCommandDispatcher::dispatch(frame, *this);
         }
     }
+    return false;
 }
