@@ -489,6 +489,8 @@ class MCP2515 {
         uint8_t readTransmitControl(const TXBn txbn);
         void clearTransmitBuffer1Interrupt();
         bool transmitBuffer1Completed();
+        void clearTransmitBuffer2Interrupt();
+        bool transmitBuffer2Completed();
         void cancelTransmit(const TXBn txbn);
         ERROR readMessage(const RXBn rxbn, struct can_frame *frame);
         ERROR readMessage(struct can_frame *frame);

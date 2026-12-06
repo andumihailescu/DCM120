@@ -29,7 +29,7 @@ CANManager::CANManager(spi_inst_t *spi, uint8_t chip_select_pin, uint8_t mosi_pi
 bool CANManager::init()
 {
     m_initialized = false;
-    m_benchTransmitOwned = false;
+    m_commandTransmitOwned = false;
     m_udsTransmitOwned = false;
 
     m_last_error = m_can.reset();
@@ -99,7 +99,7 @@ bool CANManager::sendFrame(canid_t can_id, const uint8_t *data, uint8_t length)
         std::memcpy(frame.data, data, length);
     }
 
-    // Reserve TXB2 for the independently paced/cancellable bench transfer.
+    // Reserve TXB2 for the independently paced command transport.
     constexpr MCP2515::TXBn legacyBuffers[] = {MCP2515::TXB0, MCP2515::TXB1};
     m_last_error = MCP2515::ERROR_ALLTXBUSY;
     for (MCP2515::TXBn buffer : legacyBuffers)
@@ -117,7 +117,7 @@ bool CANManager::sendFrame(canid_t can_id, const uint8_t *data, uint8_t length)
     return m_last_error == MCP2515::ERROR_OK;
 }
 
-bool CANManager::sendBenchFrame(const uint8_t *data, uint8_t length)
+bool CANManager::sendCommandTransportFrame(const uint8_t *data, uint8_t length)
 {
     if (!m_initialized)
     {
@@ -129,7 +129,8 @@ bool CANManager::sendBenchFrame(const uint8_t *data, uint8_t length)
         m_last_error = MCP2515::ERROR_FAILTX;
         return false;
     }
-    if ((m_can.readTransmitControl(MCP2515::TXB2) & TransmitRequestMask) != 0u)
+    if (m_commandTransmitOwned ||
+        (m_can.readTransmitControl(MCP2515::TXB2) & TransmitRequestMask) != 0u)
     {
         m_last_error = MCP2515::ERROR_ALLTXBUSY;
         return false;
@@ -138,35 +139,48 @@ bool CANManager::sendBenchFrame(const uint8_t *data, uint8_t length)
     frame.can_id = DCMProtocol::ResponseCanId;
     frame.can_dlc = length;
     std::memcpy(frame.data, data, length);
-    m_benchTransmitOwned = true;
+    m_can.clearTransmitBuffer2Interrupt();
+    if (m_can.transmitBuffer2Completed())
+    {
+        m_last_error = MCP2515::ERROR_FAILTX;
+        return false;
+    }
+    // A failed driver return can still leave a hardware transmission pending.
+    m_commandTransmitOwned = true;
     m_last_error = m_can.sendMessage(MCP2515::TXB2, &frame);
     return m_last_error == MCP2515::ERROR_OK;
 }
 
-CANManager::BenchTransmitStatus CANManager::benchTransmitStatus()
+CANManager::CommandTransmitStatus CANManager::commandTransmitStatus()
 {
-    if (!m_initialized || !m_benchTransmitOwned)
+    if (!m_initialized || !m_commandTransmitOwned)
     {
-        return BenchTransmitStatus::Idle;
+        return CommandTransmitStatus::Idle;
     }
     const uint8_t control = m_can.readTransmitControl(MCP2515::TXB2);
     // ABTF/TXERR are failures; arbitration loss alone may retry normally.
     if ((control & TransmitAbortOrErrorMask) != 0u)
     {
-        return BenchTransmitStatus::Failed;
+        return CommandTransmitStatus::Failed;
     }
     if ((control & TransmitRequestMask) != 0u)
     {
-        return BenchTransmitStatus::Pending;
+        return CommandTransmitStatus::Pending;
     }
-    return BenchTransmitStatus::Complete;
+    // An idle buffer can also result from an abort or a missed submission.
+    if (!m_can.transmitBuffer2Completed())
+    {
+        return CommandTransmitStatus::Failed;
+    }
+    m_commandTransmitOwned = false;
+    return CommandTransmitStatus::Complete;
 }
 
-bool CANManager::cancelBenchTransmit()
+bool CANManager::cancelCommandTransmit()
 {
     if (!m_initialized)
     {
-        m_benchTransmitOwned = false;
+        m_commandTransmitOwned = false;
         return true;
     }
     m_can.cancelTransmit(MCP2515::TXB2);
@@ -174,7 +188,7 @@ bool CANManager::cancelBenchTransmit()
     {
         return false;
     }
-    m_benchTransmitOwned = false;
+    m_commandTransmitOwned = false;
     return true;
 }
 

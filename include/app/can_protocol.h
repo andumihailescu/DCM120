@@ -12,20 +12,17 @@ namespace DCMProtocol
     inline constexpr uint16_t ControlAxesCanId = 0x130u;
     inline constexpr uint8_t ControlAxesDlc = 2u;
     inline constexpr size_t ThrottleByte = 1u;
-    // Project-selected physical diagnostics IDs for the isolated DCM120 bench.
+    // Project-selected physical diagnostics IDs for the isolated DCM120 CAN setup.
     inline constexpr uint16_t UdsRequestCanId = 0x7E0;
     inline constexpr uint16_t UdsResponseCanId = 0x7E8;
-    inline constexpr uint8_t BenchMultiframeMarker = 0x7E;
+    inline constexpr uint8_t CommandTransportMarker = 0x7E;
 
     enum class CommandId : uint8_t
     {
         NotImplemented = 0x00,
-        SoftwareVersion = 0x01,
-        Reserved = 0x02,
+        ReservedConnectivityCheck = 0x01,
+        SetEscPower = 0x02,
         SetVehicleState = 0x03,
-        SetPwmTelemetry = 0x04,
-        StartEsc = 0x05,
-        StopEsc = 0x06,
     };
 
     enum class VehicleStateField : size_t
@@ -34,11 +31,14 @@ namespace DCMProtocol
     };
 
     inline constexpr uint8_t VehicleStatePayloadLength = 1;
-    inline constexpr uint8_t SoftwareVersionRequestPayloadLength = 0;
-    inline constexpr uint8_t SoftwareVersionResponseDlc = 5;
-    inline constexpr uint8_t PwmTelemetryRequestDlc = 2;
-    inline constexpr uint8_t PwmTelemetryResponseDlc = 3;
-    inline constexpr uint8_t EscPowerButtonRequestDlc = 1;
+    inline constexpr uint8_t EscPowerStop = 0x00u;
+    inline constexpr uint8_t EscPowerStart = 0x01u;
+
+    constexpr bool isEscPowerCommand(const uint8_t *data, uint8_t length)
+    {
+        return length == 2u && data[0] == static_cast<uint8_t>(CommandId::SetEscPower) &&
+            (data[1] == EscPowerStop || data[1] == EscPowerStart);
+    }
 
     enum class WireDriveMode : uint8_t
     {

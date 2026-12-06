@@ -104,6 +104,10 @@ namespace
         case VinDid:
             return static_cast<UDSErr_t>(args.copy(server, runtime.vin.data(), VinLength));
         case SoftwareVersionDid:
+            if (server->sessionType != UDS_LEV_DS_EXTDS)
+            {
+                return UDS_NRC_RequestOutOfRange;
+            }
             return static_cast<UDSErr_t>(args.copy(server, SoftwareVersion.data(), SoftwareVersionLength));
         case DiagnosticSessionDid:
             return static_cast<UDSErr_t>(args.copy(server, &server->sessionType, 1u));
@@ -112,7 +116,7 @@ namespace
         }
     }
 
-    UDSErr_t writeIdentifier(const UDSWDBIArgs_t &args)
+    UDSErr_t writeIdentifier(uint8_t sessionType, const UDSWDBIArgs_t &args)
     {
         if (args.dataId == SoftwareVersionDid || args.dataId == DiagnosticSessionDid)
         {
@@ -125,6 +129,12 @@ namespace
         if (args.len != VinLength)
         {
             return UDS_NRC_IncorrectMessageLengthOrInvalidFormat;
+        }
+        if (sessionType != UDS_LEV_DS_EXTDS)
+        {
+            // A request awaiting flash work is evaluated again after session expiry.
+            finishVinWrite();
+            return UDS_NRC_RequestOutOfRange;
         }
         for (size_t index = 0u; index < VinLength; ++index)
         {
@@ -220,7 +230,7 @@ namespace
         }
         if (event == UDS_EVT_WriteDataByIdent && argument != nullptr)
         {
-            return writeIdentifier(*static_cast<const UDSWDBIArgs_t *>(argument));
+            return writeIdentifier(server->sessionType, *static_cast<const UDSWDBIArgs_t *>(argument));
         }
         if (event == UDS_EVT_SessionTimeout || event == UDS_EVT_Err)
         {

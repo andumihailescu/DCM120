@@ -8,7 +8,7 @@
 class CANManager
 {
 public:
-    enum class BenchTransmitStatus : uint8_t
+    enum class CommandTransmitStatus : uint8_t
     {
         Idle,
         Pending,
@@ -32,7 +32,7 @@ public:
     // the MCP2515 driver.
     CANManager(spi_inst_t *spi, uint8_t chip_select_pin, uint8_t mosi_pin, uint8_t miso_pin, uint8_t clock_pin, uint32_t spi_clock_hz = DefaultSpiClockHz);
 
-    // Owner-approved isolated bench: 8 MHz MCP2515 crystal, 500 kbit/s CAN.
+    // Owner-approved isolated CAN setup: 8 MHz MCP2515 crystal, 500 kbit/s CAN.
     // Returns false at the first failed initialization stage.
     bool init();
 
@@ -44,11 +44,12 @@ public:
     // extended and remote-request frames are accepted; error frames are not.
     bool sendFrame(canid_t can_id, const uint8_t *data, uint8_t length);
 
-    // Bench transport exclusively owns TXB2. Legacy sends use TXB0/TXB1.
-    bool sendBenchFrame(const uint8_t *data, uint8_t length);
-    BenchTransmitStatus benchTransmitStatus();
+    // Command transport exclusively owns TXB2. Generic sends use TXB0/TXB1.
+    bool sendCommandTransportFrame(const uint8_t *data, uint8_t length);
+    // Complete requires fresh TX2IF and releases ownership exactly once.
+    CommandTransmitStatus commandTransmitStatus();
     // True only once TXB2 is no longer pending; never aborts other buffers.
-    bool cancelBenchTransmit();
+    bool cancelCommandTransmit();
 
     // UDS temporarily owns TXB1; ordinary sends skip it until release/cancel.
     bool sendUdsFrame(const uint8_t *data, uint8_t length);
@@ -64,7 +65,7 @@ private:
 
     MCP2515 m_can;
     bool m_initialized = false;
-    bool m_benchTransmitOwned = false;
+    bool m_commandTransmitOwned = false;
     bool m_udsTransmitOwned = false;
     MCP2515::ERROR m_last_error = MCP2515::ERROR_FAILINIT;
 };

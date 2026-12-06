@@ -79,9 +79,6 @@ bool App::init()
         DCM120Config::EscRelay::StopPressUs,
         DCM120Config::RcPwm::FramePeriodUs +
             DCM120Config::RcPwm::NeutralPulseUs);
-    pwmTelemetryEnabled = false;
-    pwmTelemetryAttempted = false;
-    lastPwmTelemetryAttemptUs = 0;
     // Establish a neutral drive mode before resetting/enabling the optional
     // CAN controller. Its constructor only prepares the SPI GPIO peripheral.
     if (!drive.init(
@@ -125,58 +122,33 @@ void App::update()
     serviceDiagnostics(receiveDrained);
     // Process all received commands while the relay is still busy, including
     // at its release boundary, so a same-batch drive request stays inhibited.
+    const bool relayWasBusy = escPowerButton.busy();
     escPowerButton.update(time_us_32());
-    servicePwmTelemetry();
+    if (relayWasBusy && !escPowerButton.busy())
+    {
+        // A request received during the inhibit may still be waiting for its ACK.
+        commandTransport.discardPendingNonStop(can);
+    }
 }
 
 bool App::hardResetReady() const
 {
-    return diagnosticServer.hardResetReady() && !escPowerButton.busy();
+    return diagnosticServer.hardResetReady() && !escPowerButton.busy() && !commandTransport.stopPending();
 }
 
 void App::serviceDiagnostics(bool receiveDrained)
 {
     const bool resetWasPending = diagnosticServer.hardResetPending();
-    diagnosticServer.update(receiveDrained, initialized && !nvmWriteInhibited && hasSettledNeutral());
+    diagnosticServer.update(receiveDrained, initialized && !nvmWriteInhibited &&
+        !commandTransport.stopPending() && hasSettledNeutral());
     if (resetWasPending != diagnosticServer.hardResetPending())
     {
         throttleInput = {};
-        commandTransport.reset(can);
+        if (!commandTransport.stopPending())
+        {
+            commandTransport.reset(can);
+        }
     }
-}
-
-void App::setPwmTelemetryEnabled(bool enabled)
-{
-    // Preserve the last attempt across repeated starts and stop/start toggles.
-    pwmTelemetryEnabled = enabled;
-}
-
-void App::servicePwmTelemetry()
-{
-    if (!pwmTelemetryEnabled || !canReady)
-    {
-        return;
-    }
-
-    const uint32_t nowUs = time_us_32();
-    if (pwmTelemetryAttempted &&
-        nowUs - lastPwmTelemetryAttemptUs < DCM120Config::Can::PwmTelemetryIntervalUs)
-    {
-        return;
-    }
-
-    // Advance even on TX busy/failure; send only the latest value, never backlog.
-    pwmTelemetryAttempted = true;
-    lastPwmTelemetryAttemptUs = nowUs;
-    const uint16_t pulseUs = drive.throttlePulseUs();
-    const uint8_t response[DCMProtocol::PwmTelemetryResponseDlc] = {
-        static_cast<uint8_t>(DCMProtocol::CommandId::SetPwmTelemetry),
-        static_cast<uint8_t>(pulseUs >> 8u),
-        static_cast<uint8_t>(pulseUs & 0xFFu),
-    };
-    // This is the commanded compare setting, not a measured output waveform.
-    static_cast<void>(can.sendFrame(
-        DCMProtocol::ResponseCanId, response, DCMProtocol::PwmTelemetryResponseDlc));
 }
 
 void App::setDriveMode(DriveMode mode)
@@ -247,7 +219,8 @@ bool App::hasSettledNeutral()
 
 bool App::acquireNvmWriteInhibit()
 {
-    if (!initialized || nvmWriteInhibited || diagnosticServer.hardResetPending() || !hasSettledNeutral())
+    if (!initialized || nvmWriteInhibited || diagnosticServer.hardResetPending() ||
+        commandTransport.stopPending() || !hasSettledNeutral())
     {
         return false;
     }
@@ -264,7 +237,10 @@ void App::releaseNvmWriteInhibitAfterCanDrain()
     if (nvmWriteFinished)
     {
         // Discard any command assembled during the inhibited interval.
-        commandTransport.reset(can);
+        if (!commandTransport.stopPending())
+        {
+            commandTransport.reset(can);
+        }
         nvmWriteFinished = false;
         nvmWriteInhibited = false;
     }
@@ -301,19 +277,6 @@ MotorDirection App::motorDirection() const
     return drive.direction();
 }
 
-bool App::sendSoftwareVersionResponse()
-{
-    const std::array<uint8_t, 5> response = softwareVersionBytes();
-    return can.sendFrame(DCMProtocol::ResponseCanId, response.data(), DCMProtocol::SoftwareVersionResponseDlc);
-}
-
-std::array<uint8_t, 5> App::softwareVersionBytes() const
-{
-    return {DCM120Config::SoftwareVersion::Major, DCM120Config::SoftwareVersion::Minor,
-        DCM120Config::SoftwareVersion::Patch, DCM120Config::SoftwareVersion::IsoWeek,
-        DCM120Config::SoftwareVersion::IsoYearShort};
-}
-
 void App::serviceCommandTransport()
 {
     commandTransport.update(time_us_32(), can);
@@ -321,19 +284,11 @@ void App::serviceCommandTransport()
     uint8_t length = 0u;
     if (commandTransport.takeRequest(request, length))
     {
-        DCMCommandDispatcher::CommandResponse result{};
         const uint8_t command = request[0];
         const DCMCommandDispatcher::CommandStatus status =
-            DCMCommandDispatcher::dispatchMessage(request, length, *this, result);
-        std::array<uint8_t, 7> response{};
-        response[0] = command;
-        response[1] = static_cast<uint8_t>(status);
-        for (uint8_t index = 0u; index < result.length; ++index)
-        {
-            response[2u + index] = result.data[index];
-        }
-        static_cast<void>(commandTransport.beginResponse(response.data(),
-            static_cast<uint8_t>(2u + result.length), time_us_32()));
+            DCMCommandDispatcher::dispatchMessage(request, length, *this);
+        const uint8_t response[] = {command, static_cast<uint8_t>(status)};
+        static_cast<void>(commandTransport.beginResponse(response, sizeof(response), time_us_32()));
     }
 }
 
@@ -401,27 +356,18 @@ bool App::serviceCan()
         }
         // Only complete, consumed v2 messages enter logical command dispatch.
         else if (frame.can_id == DCMProtocol::CommandCanId &&
-            frame.can_dlc > 0u && frame.data[0] == DCMProtocol::BenchMultiframeMarker)
+            frame.can_dlc > 0u && frame.data[0] == DCMProtocol::CommandTransportMarker)
         {
-            commandTransport.receive(frame, time_us_32(), can);
-            serviceCommandTransport();
-        }
-        else
-        {
-            // A later raw STOP/Neutral must not be undone by an older command
-            // still awaiting its final transport ACK transmission completion.
-            const bool rawStop = frame.can_id == DCMProtocol::CommandCanId &&
-                frame.can_dlc == 1u &&
-                frame.data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::StopEsc);
-            const bool rawNeutral = frame.can_id == DCMProtocol::CommandCanId &&
-                frame.can_dlc == 2u &&
-                frame.data[0] == static_cast<uint8_t>(DCMProtocol::CommandId::SetVehicleState) &&
-                DCMProtocol::decodeDriveMode(frame.data[1]) == DriveMode::Neutral;
-            if (rawStop || rawNeutral)
+            const auto priority = commandTransport.receive(frame, time_us_32(), can);
+            if (priority != CommandMessageTransport::Priority::None)
             {
-                commandTransport.reset(can);
+                drive.setMode(DriveMode::Neutral);
+                if (priority == CommandMessageTransport::Priority::Stop)
+                {
+                    diagnosticServer.cancelPendingVinWrite();
+                }
             }
-            DCMCommandDispatcher::dispatch(frame, *this);
+            serviceCommandTransport();
         }
     }
     return false;

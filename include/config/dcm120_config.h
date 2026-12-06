@@ -3,12 +3,12 @@
 #include <stdint.h>
 
 // Single application-version tuple used by firmware and CMake metadata.
-#define DCM120_SOFTWARE_VERSION_MAJOR 0
-#define DCM120_SOFTWARE_VERSION_MINOR 1
-#define DCM120_SOFTWARE_VERSION_PATCH 0
+#define DCM120_SOFTWARE_VERSION_MAJOR 1
+#define DCM120_SOFTWARE_VERSION_MINOR 0
+#define DCM120_SOFTWARE_VERSION_PATCH 1
 
 // ISO build week and last two digits of the ISO week-year, in hex.
-#define DCM120_SOFTWARE_VERSION_ISO_WEEK 0x2FU       // Week 47
+#define DCM120_SOFTWARE_VERSION_ISO_WEEK 0x31U       // Week 49
 #define DCM120_SOFTWARE_VERSION_ISO_YEAR_SHORT 0x1AU // Year 26
 
 #ifndef DCM120_ESC_OUTPUT_PIN
@@ -105,7 +105,6 @@ namespace DCM120Config
         inline constexpr uint32_t SpiClockHz = 10000000;
         inline constexpr uint32_t RetryIntervalUs = 1000000;
         inline constexpr uint8_t FramesPerUpdate = 8;
-        inline constexpr uint32_t PwmTelemetryIntervalUs = 10000;
     }
 
     namespace Safety

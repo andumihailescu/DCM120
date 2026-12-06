@@ -21,16 +21,12 @@ public:
     DriveMode driveMode() const;
     void setMotorDirection(MotorDirection direction);
     MotorDirection motorDirection() const;
-    bool sendSoftwareVersionResponse();
-    std::array<uint8_t, 5> softwareVersionBytes() const;
-    void setPwmTelemetryEnabled(bool enabled);
     bool requestEscPowerButton(EscPowerButtonAction action);
 
 private:
     bool serviceCan();
     void serviceDiagnostics(bool receiveDrained);
     void serviceCommandTransport();
-    void servicePwmTelemetry();
     bool acquireNvmWriteInhibit();
     void releaseNvmWriteInhibitAfterCanDrain();
     void trackSettledNeutral();
@@ -51,7 +47,4 @@ private:
 
     uint32_t lastCanInitAttemptUs = 0;
     bool canReady = false;
-    bool pwmTelemetryEnabled = false;
-    bool pwmTelemetryAttempted = false;
-    uint32_t lastPwmTelemetryAttemptUs = 0;
 };

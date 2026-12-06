@@ -868,6 +868,16 @@ bool MCP2515::transmitBuffer1Completed()
     return (getInterrupts() & CANINTF_TX1IF) != 0u;
 }
 
+void MCP2515::clearTransmitBuffer2Interrupt()
+{
+    modifyRegister(MCP_CANINTF, CANINTF_TX2IF, 0u);
+}
+
+bool MCP2515::transmitBuffer2Completed()
+{
+    return (getInterrupts() & CANINTF_TX2IF) != 0u;
+}
+
 void MCP2515::clearTXInterrupts(void)
 {
     modifyRegister(MCP_CANINTF, (CANINTF_TX0IF | CANINTF_TX1IF | CANINTF_TX2IF), 0);
