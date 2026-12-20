@@ -190,6 +190,11 @@ namespace
     {
         if (event == UDS_EVT_DiagSessCtrl)
         {
+            // The upstream handler checks only the minimum session request length.
+            if (server->r.recv_len != 2u)
+            {
+                return UDS_NRC_IncorrectMessageLengthOrInvalidFormat;
+            }
             if (argument == nullptr)
             {
                 return UDS_NRC_GeneralReject;
@@ -218,6 +223,10 @@ namespace
             if (subfunction != HardReset && subfunction != SuppressedHardReset)
             {
                 return UDS_NRC_SubFunctionNotSupported;
+            }
+            if (server->sessionType != UDS_LEV_DS_EXTDS)
+            {
+                return UDS_NRC_ServiceNotSupportedInActiveSession;
             }
             if (!runtime.hardResetAllowed || runtime.vinWritePending || runtime.cancelling || runtime.count != 0u ||
                 runtime.transport.phys_link.send_status == ISOTP_SEND_STATUS_INPROGRESS)
