@@ -13,6 +13,8 @@
 namespace
 {
     constexpr uint CanInterruptPin = DCM120Config::Pins::CanInterrupt;
+    constexpr uint32_t NeutralSettlingUs = DCM120Config::RcPwm::FramePeriodUs +
+        DCM120Config::RcPwm::NeutralPulseUs;
     volatile bool canReceiveRequested = false;
 
     void onCanReceiveInterrupt()
@@ -77,8 +79,7 @@ bool App::init()
         DCM120Config::EscRelay::ActiveHigh,
         DCM120Config::EscRelay::StartPressUs,
         DCM120Config::EscRelay::StopPressUs,
-        DCM120Config::RcPwm::FramePeriodUs +
-            DCM120Config::RcPwm::NeutralPulseUs);
+        NeutralSettlingUs);
     // Establish a neutral drive mode before resetting/enabling the optional
     // CAN controller. Its constructor only prepares the SPI GPIO peripheral.
     if (!drive.init(
@@ -115,7 +116,9 @@ void App::updateThrottle(uint64_t nowUs)
     const bool driveEnabled =
         drive.mode() != DriveMode::Neutral && !drive.transitionInProgress() &&
         !escPowerButton.busy() && !nvmWriteInhibited && !diagnosticServer.hardResetPending();
-    drive.setThrottleRequestUs(throttleInput.profiledPulseUs(nowUs, driveEnabled, cyclicRequestedMode == drive.mode()), static_cast<uint32_t>(nowUs));
+    const bool modeMatches = cyclicRequestedMode == drive.mode();
+    const auto pulseUs = throttleInput.profiledPulseUs(nowUs, driveEnabled, modeMatches);
+    drive.setThrottleRequestUs(pulseUs, static_cast<uint32_t>(nowUs));
     if (driveEnabled && drive.throttlePulseUs() > DCM120Config::RcPwm::NeutralPulseUs)
     {
         throttleInput.observePositiveOutput();
@@ -228,8 +231,6 @@ void App::trackSettledNeutral()
 
 bool App::hasSettledNeutral()
 {
-    constexpr uint32_t NeutralSettlingUs = DCM120Config::RcPwm::FramePeriodUs +
-        DCM120Config::RcPwm::NeutralPulseUs;
     trackSettledNeutral();
     return neutralTracked && time_us_64() - neutralSinceUs >= NeutralSettlingUs;
 }

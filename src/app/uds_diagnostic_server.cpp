@@ -20,7 +20,6 @@ namespace
     constexpr uint8_t SuppressedHardReset = 0x81u;
     constexpr uint8_t ReadDataByIdentifier = 0x22u;
     constexpr uint8_t WriteDataByIdentifier = 0x2Eu;
-    constexpr uint16_t VinDid = 0xF190u;
     constexpr uint16_t SoftwareVersionDid = 0xF151u;
     constexpr uint16_t DiagnosticSessionDid = 0xF186u;
     constexpr uint16_t VinLength = static_cast<uint16_t>(DcmPersistentData::VinSize);
@@ -101,7 +100,7 @@ namespace
         }
         switch (args.dataId)
         {
-        case VinDid:
+        case DcmPersistentData::VinDid:
             return static_cast<UDSErr_t>(args.copy(server, runtime.vin.data(), VinLength));
         case SoftwareVersionDid:
             if (server->sessionType != UDS_LEV_DS_EXTDS)
@@ -116,13 +115,21 @@ namespace
         }
     }
 
+    bool isVinCharacter(uint8_t byte)
+    {
+        const bool digit = byte >= '0' && byte <= '9';
+        const bool letter = byte >= 'A' && byte <= 'Z' &&
+            byte != 'I' && byte != 'O' && byte != 'Q';
+        return digit || letter;
+    }
+
     UDSErr_t writeIdentifier(uint8_t sessionType, const UDSWDBIArgs_t &args)
     {
         if (args.dataId == SoftwareVersionDid || args.dataId == DiagnosticSessionDid)
         {
             return UDS_NRC_RequestOutOfRange;
         }
-        if (args.dataId != VinDid)
+        if (args.dataId != DcmPersistentData::VinDid)
         {
             return UDS_NRC_GeneralReject;
         }
@@ -138,11 +145,7 @@ namespace
         }
         for (size_t index = 0u; index < VinLength; ++index)
         {
-            const uint8_t byte = args.data[index];
-            const bool digit = byte >= 0x30u && byte <= 0x39u;
-            const bool letter = byte >= 0x41u && byte <= 0x5Au &&
-                byte != 0x49u && byte != 0x4Fu && byte != 0x51u;
-            if (!digit && !letter)
+            if (!isVinCharacter(args.data[index]))
             {
                 return UDS_NRC_RequestOutOfRange;
             }

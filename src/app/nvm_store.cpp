@@ -108,14 +108,13 @@ namespace
         {
             return false;
         }
-        // Convert only in RAM. A later changed value commits the new format.
+        // Only the entry layout is needed in RAM. Store::write sets the new
+        // magic and checksum after assigning the sequence for a changed value.
         const size_t newValueOffset = EntriesOffset + EntryHeaderSize;
         std::memmove(page.data() + newValueOffset, page.data() + OldValueOffset, legacy.size);
         std::fill(page.data() + newValueOffset + legacy.size, page.data() + page.size(), 0xFFu);
-        std::copy(Magic.begin(), Magic.end(), page.begin());
         page[EntriesOffset] = static_cast<uint8_t>(legacy.size);
         writeWord(page, EntriesOffset + 1u, legacy.key);
-        writeWord(page, ChecksumOffset, crc32(page, page.size(), true));
         return true;
     }
 

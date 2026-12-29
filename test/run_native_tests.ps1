@@ -86,8 +86,8 @@ Invoke-NativeSuite "safety_native" "$PSScriptRoot\hardware_stubs" @(
     "$projectRoot\src\app\drive_controller.cpp",
     "$projectRoot\src\drivers\esc_output.cpp"
 )
-Invoke-NativeSuite "relay_app_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs") @(
-    "$PSScriptRoot\relay_app_native.cpp",
+$appStubs = @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs")
+$appSources = @(
     "$projectRoot\src\app\app.cpp",
     "$projectRoot\src\app\command_message_transport.cpp",
     "$projectRoot\src\app\can_commands.cpp",
@@ -97,29 +97,11 @@ Invoke-NativeSuite "relay_app_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoo
     "$projectRoot\src\drivers\esc_output.cpp",
     "$projectRoot\src\drivers\esc_power_button_relay.cpp"
 )
-Invoke-NativeSuite "relay_disabled_app_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs") @(
-    "$PSScriptRoot\relay_app_native.cpp",
-    "$projectRoot\src\app\app.cpp",
-    "$projectRoot\src\app\command_message_transport.cpp",
-    "$projectRoot\src\app\can_commands.cpp",
-    "$projectRoot\src\app\drive_controller.cpp",
-    "$projectRoot\src\drivers\can_manager.cpp",
-    "$projectRoot\src\drivers\pwm_input.cpp",
-    "$projectRoot\src\drivers\esc_output.cpp",
-    "$projectRoot\src\drivers\esc_power_button_relay.cpp"
-) @("DCM120_ESC_RELAY_ENABLED=0")
+
+Invoke-NativeSuite "relay_app_native" $appStubs (@("$PSScriptRoot\relay_app_native.cpp") + $appSources)
+Invoke-NativeSuite "relay_disabled_app_native" $appStubs (@("$PSScriptRoot\relay_app_native.cpp") + $appSources) @("DCM120_ESC_RELAY_ENABLED=0")
 Invoke-NativeSuite "main_native" "$PSScriptRoot\main_stubs" @("$PSScriptRoot\main_native.cpp")
-Invoke-NativeSuite "app_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs") @(
-    "$PSScriptRoot\app_native.cpp",
-    "$projectRoot\src\app\app.cpp",
-    "$projectRoot\src\app\command_message_transport.cpp",
-    "$projectRoot\src\app\can_commands.cpp",
-    "$projectRoot\src\app\drive_controller.cpp",
-    "$projectRoot\src\drivers\can_manager.cpp",
-    "$projectRoot\src\drivers\pwm_input.cpp",
-    "$projectRoot\src\drivers\esc_output.cpp",
-    "$projectRoot\src\drivers\esc_power_button_relay.cpp"
-)
+Invoke-NativeSuite "app_native" $appStubs (@("$PSScriptRoot\app_native.cpp") + $appSources)
 Invoke-NativeSuite "relay_review_native" "$PSScriptRoot\hardware_stubs" @(
     "$PSScriptRoot\relay_review_native.cpp",
     "$projectRoot\src\drivers\esc_power_button_relay.cpp"
@@ -129,17 +111,7 @@ Invoke-NativeSuite "command_transport_native" @("$PSScriptRoot\app_stubs", "$PSS
     "$projectRoot\src\app\command_message_transport.cpp",
     "$projectRoot\src\drivers\can_manager.cpp"
 )
-Invoke-NativeSuite "command_transport_review_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs") @(
-    "$PSScriptRoot\command_transport_review_native.cpp",
-    "$projectRoot\src\app\app.cpp",
-    "$projectRoot\src\app\command_message_transport.cpp",
-    "$projectRoot\src\app\can_commands.cpp",
-    "$projectRoot\src\app\drive_controller.cpp",
-    "$projectRoot\src\drivers\can_manager.cpp",
-    "$projectRoot\src\drivers\pwm_input.cpp",
-    "$projectRoot\src\drivers\esc_output.cpp",
-    "$projectRoot\src\drivers\esc_power_button_relay.cpp"
-)
+Invoke-NativeSuite "command_transport_review_native" $appStubs (@("$PSScriptRoot\command_transport_review_native.cpp") + $appSources)
 Invoke-NativeSuite "command_transport_driver_review_native" "$PSScriptRoot\vendor_stubs" @(
     "$PSScriptRoot\command_transport_review_native.cpp"
 ) @("DCM_REVIEW_ACTUAL_DRIVER") $false
@@ -151,17 +123,7 @@ Invoke-NativeSuite "uds_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hard
     "$PSScriptRoot\uds_native.cpp",
     "$projectRoot\src\drivers\can_manager.cpp"
 )
-Invoke-NativeSuite "uds_review_native" @("$PSScriptRoot\app_stubs", "$PSScriptRoot\hardware_stubs") @(
-    "$PSScriptRoot\uds_review_native.cpp",
-    "$projectRoot\src\app\app.cpp",
-    "$projectRoot\src\app\command_message_transport.cpp",
-    "$projectRoot\src\app\can_commands.cpp",
-    "$projectRoot\src\app\drive_controller.cpp",
-    "$projectRoot\src\drivers\can_manager.cpp",
-    "$projectRoot\src\drivers\pwm_input.cpp",
-    "$projectRoot\src\drivers\esc_output.cpp",
-    "$projectRoot\src\drivers\esc_power_button_relay.cpp"
-)
+Invoke-NativeSuite "uds_review_native" $appStubs (@("$PSScriptRoot\uds_review_native.cpp") + $appSources)
 Write-Host "Native test artifacts: $buildDirectory"
 Write-Host "Failed suites: $script:failedSuites (all suites executed; no failures suppressed)."
 if ($script:failedSuites -ne 0) { exit 1 }
