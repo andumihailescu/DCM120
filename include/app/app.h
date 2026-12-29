@@ -25,6 +25,7 @@ public:
 
 private:
     bool serviceCan();
+    void updateThrottle(uint64_t nowUs);
     void serviceDiagnostics(bool receiveDrained);
     void serviceCommandTransport();
     bool acquireNvmWriteInhibit();
@@ -34,6 +35,7 @@ private:
     NvmStore::WriteResult writePersistentData(NvmStore::Key key, const uint8_t *data, size_t size);
 
     CanThrottleInput throttleInput;
+    DriveMode cyclicRequestedMode = DriveMode::Neutral;
     DriveController drive;
     CANManager can;
     EscPowerButtonRelay escPowerButton;

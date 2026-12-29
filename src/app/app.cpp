@@ -110,11 +110,22 @@ bool App::init()
     return true;
 }
 
+void App::updateThrottle(uint64_t nowUs)
+{
+    const bool driveEnabled =
+        drive.mode() != DriveMode::Neutral && !drive.transitionInProgress() &&
+        !escPowerButton.busy() && !nvmWriteInhibited && !diagnosticServer.hardResetPending();
+    drive.setThrottleRequestUs(throttleInput.profiledPulseUs(nowUs, driveEnabled, cyclicRequestedMode == drive.mode()), static_cast<uint32_t>(nowUs));
+    if (driveEnabled && drive.throttlePulseUs() > DCM120Config::RcPwm::NeutralPulseUs)
+    {
+        throttleInput.observePositiveOutput();
+    }
+}
+
 void App::update()
 {
     // Apply expiry before servicing any work that can delay the loop.
-    const uint64_t nowUs = time_us_64();
-    drive.setThrottleRequestUs(throttleInput.pulseUs(nowUs), static_cast<uint32_t>(nowUs));
+    updateThrottle(time_us_64());
     trackSettledNeutral();
 
     const bool receiveDrained = serviceCan();
@@ -157,7 +168,12 @@ void App::setDriveMode(DriveMode mode)
     {
         return;
     }
+    const DriveMode previousMode = drive.mode();
     drive.setMode(mode);
+    if (drive.mode() != previousMode)
+    {
+        throttleInput.clearProfileOutput();
+    }
     if (drive.mode() != DriveMode::Neutral)
     {
         neutralTracked = false;
@@ -175,6 +191,7 @@ bool App::requestEscPowerButton(EscPowerButtonAction action)
     // or disabled relay configuration prevents another physical button press.
     if (action == EscPowerButtonAction::Stop)
     {
+        throttleInput.clearProfileOutput();
         diagnosticServer.cancelPendingVinWrite();
         drive.setMode(DriveMode::Neutral);
     }
@@ -346,10 +363,18 @@ bool App::serviceCan()
         {
             if (!nvmWriteInhibited && !diagnosticServer.hardResetPending())
             {
-                throttleInput.receive(
-                    frame.data[DCMProtocol::ThrottleByte],
-                    frame.data[DCMProtocol::BrakeByte],
-                    time_us_64());
+                const uint8_t modeByte = frame.data[DCMProtocol::RequestedDriveModeByte];
+                const uint64_t nowUs = time_us_64();
+                if (modeByte <= static_cast<uint8_t>(DCMProtocol::WireDriveMode::Reverse) &&
+                    throttleInput.receive(frame.data[DCMProtocol::ThrottleByte],
+                        frame.data[DCMProtocol::BrakeByte], nowUs, frame.data[DCMProtocol::ProfileByte]))
+                {
+                    cyclicRequestedMode = DCMProtocol::decodeDriveMode(modeByte);
+                    if (cyclicRequestedMode != drive.mode() && !drive.transitionInProgress())
+                    {
+                        updateThrottle(nowUs);
+                    }
+                }
             }
         }
         else if (frame.can_id == DCMProtocol::UdsRequestCanId)

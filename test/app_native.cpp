@@ -42,10 +42,11 @@ namespace
     {
         can_frame frame{};
         frame.can_id = 0x130u;
-        frame.can_dlc = 3u;
+        frame.can_dlc = 5u;
         frame.data[0] = 19u;
         frame.data[1] = throttle;
         frame.data[2] = brake;
+        frame.data[3] = 1u;
         return frame;
     }
     void sendThrottle(App &app, std::uint32_t nowUs, std::uint8_t demand)
@@ -53,6 +54,9 @@ namespace
         FakeHardware::nowUs = nowUs;
         queue(axes(0u));
         queue(axes(demand));
+        app.update();
+        app.update();
+        FakeHardware::nowUs += 10000u;
         app.update();
     }
     void testTransport()
@@ -160,14 +164,14 @@ namespace
         const unsigned int ignoredSends = FakeCan::sends;
         app.update();
         check(app.driveMode() == DriveMode::Forward &&
-            FakeHardware::levels[7][0] == 2100u && FakeCan::sends == ignoredSends,
+            FakeHardware::levels[7][0] == 1512u && FakeCan::sends == ignoredSends,
             "ignored commands leave actual App mode and throttle unchanged");
 
         const unsigned int sendsBeforeRetiredCommand = FakeCan::sends;
         queue(retiredVersionRequest());
         app.update();
         check(FakeCan::sends == sendsBeforeRetiredCommand &&
-            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 2100u,
+            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 1512u,
             "retired version command is silent and leaves mode and throttle unchanged");
         queue(retiredVersionRequest());
         queue(command(1u));
@@ -216,7 +220,7 @@ namespace
         sendThrottle(app, 2000000u, 100u);
         app.update();
         check(app.driveMode() == DriveMode::Forward &&
-            FakeHardware::levels[7][0] == 1735u,
+            FakeHardware::levels[7][0] == 1512u,
             "fresh centered-then-demand CAN sample reaches existing throttle PWM");
         app.setMotorDirection(MotorDirection::Reverse);
         check(app.driveMode() == DriveMode::Reverse,
@@ -245,7 +249,7 @@ namespace
         app.update();
         check(FakeCan::sends == sendsBeforeRemovedCommands &&
             FakeHardware::gpioWrites[DCM120Config::Pins::EscRelay] == relayWrites &&
-            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 1735u,
+            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 1548u,
             "bare and removed commands leave CAN silent and preserve drive and relay state");
     }
 
@@ -324,16 +328,35 @@ namespace
         can_frame full = axes(255u);
         full.data[0] = 0u;
         queue(full);
-        constexpr uint64_t lastSampleUs = startUs + 2u;
+        constexpr uint64_t riseStartUs = startUs + 2u;
+        updateAt(riseStartUs);
+        for (uint64_t elapsedUs = 50000u; elapsedUs <= 500000u; elapsedUs += 50000u)
+        {
+            queue(full);
+            updateAt(riseStartUs + elapsedUs);
+        }
+        check(FakeHardware::levels[7][0] == 2100u, "Comfort reaches maximum in 500 ms with fresh input");
+        can_frame eco = full;
+        eco.data[3] = 0u;
+        queue(eco);
+        constexpr uint64_t lastSampleUs = riseStartUs + 500001u;
         updateAt(lastSampleUs);
-        check(FakeHardware::levels[7][0] == 2100u, "byte 1 drives demand independently of steering byte");
+        check(FakeHardware::levels[7][0] == 1800u, "Eco selection cuts an active throttle command to its ceiling");
         can_frame wrongDlc = axes(0u);
         wrongDlc.can_dlc = 1u;
         queue(wrongDlc);
         wrongDlc.can_dlc = 2u;
         queue(wrongDlc);
+        wrongDlc.can_dlc = 3u;
+        queue(wrongDlc);
         wrongDlc.can_dlc = 4u;
         queue(wrongDlc);
+        can_frame wrongProfile = full;
+        wrongProfile.data[3] = 4u;
+        queue(wrongProfile);
+        can_frame wrongMode = full;
+        wrongMode.data[4] = 3u;
+        queue(wrongMode);
         for (canid_t identifier : {0x131u, 0x130u | CAN_EFF_FLAG,
                                   0x130u | CAN_RTR_FLAG, 0x130u | CAN_ERR_FLAG})
         {
@@ -344,7 +367,7 @@ namespace
         queue(axes(0u), MCP2515::ERROR_FAIL);
         queue(axes(1u, 1u));
         updateAt(lastSampleUs + 99999u);
-        check(FakeHardware::levels[7][0] == 2100u, "malformed frames cannot replace a still-fresh request");
+        check(FakeHardware::levels[7][0] == 1800u, "malformed frames cannot replace a still-fresh Eco request");
         can_frame invalidCenter = axes(0u);
         invalidCenter.can_id |= CAN_RTR_FLAG;
         queue(invalidCenter);
@@ -361,12 +384,68 @@ namespace
         queue(axes(0u, 255u));
         updateAt(lastSampleUs + 100003u);
         check(FakeHardware::levels[7][0] == 900u, "later brake demand is restored after fresh center");
+        queue(full);
+        updateAt(lastSampleUs + 100004u);
+        updateAt(lastSampleUs + 110004u);
+        check(FakeHardware::levels[7][0] > 1500u, "matching Forward request allows positive output");
+        can_frame reverseRequest = full;
+        reverseRequest.data[4] = 2u;
+        queue(reverseRequest);
+        FakeHardware::nowUs64 = lastSampleUs + 120004u;
+        FakeHardware::nowUs = static_cast<uint32_t>(FakeHardware::nowUs64);
+        app.update();
+        check(FakeHardware::levels[7][0] == 1500u && app.driveMode() == DriveMode::Forward,
+              "cyclic Reverse cuts Forward throttle in the receive update without changing gear");
+        queue(reverseRequest);
+        updateAt(lastSampleUs + 130004u);
+        check(FakeHardware::levels[7][0] == 1500u && app.driveMode() == DriveMode::Forward,
+              "a lost direction command leaves mismatch inhibited");
+        can_frame acknowledgedReverse{};
+        acknowledgedReverse.can_id = 0x121u;
+        acknowledgedReverse.can_dlc = 7u;
+        acknowledgedReverse.data[0] = 0x7Eu;
+        acknowledgedReverse.data[1] = 0x20u;
+        acknowledgedReverse.data[2] = 0x40u;
+        acknowledgedReverse.data[4] = 2u;
+        acknowledgedReverse.data[5] = 3u;
+        acknowledgedReverse.data[6] = 2u;
+        queue(acknowledgedReverse);
+        updateAt(lastSampleUs + 140004u);
+        check(app.driveMode() == DriveMode::Reverse && FakeHardware::levels[7][0] == 1500u,
+              "the acknowledged command selects Reverse and begins neutral settling");
+        for (const uint64_t time : {160004u, 180004u, 190004u, 200004u})
+        {
+            queue(reverseRequest);
+            updateAt(lastSampleUs + time);
+        }
+        check(FakeHardware::levels[7][0] > 1500u && app.driveMode() == DriveMode::Reverse,
+              "explicit Reverse plus a matching cyclic sample allows throttle after settling");
+        can_frame brakeWithModeMismatch = axes(0u, 255u);
+        queue(brakeWithModeMismatch);
+        updateAt(lastSampleUs + 210004u);
+        check(FakeHardware::levels[7][0] == 900u && app.driveMode() == DriveMode::Reverse,
+              "manual brake remains available on a cyclic mode mismatch");
         updateAt(lastSampleUs + 0x100000000ULL + 100004u);
         check(FakeHardware::levels[7][0] == 1500u, "a full 32-bit timer wrap cannot revive a stale demand");
+        static_cast<void>(app.requestEscPowerButton(EscPowerButtonAction::Stop));
+        queue(reverseRequest);
+        updateAt(lastSampleUs + 0x100000000ULL + 110004u);
+        check(app.driveMode() == DriveMode::Neutral && FakeHardware::levels[7][0] == 1500u,
+              "a cyclic Reverse request after STOP cannot select gear or apply throttle");
     }
 }
 int main()
 {
+    const auto &curves = DrivingThrottleCurves::Tables;
+    for (std::size_t code = 0u; code < curves[0].size(); ++code)
+    {
+        check(curves[0][code] <= curves[1][code], "Eco requests no more throttle than Comfort");
+        check(curves[1][code] <= curves[2][code], "Comfort requests no more throttle than Sport");
+        check(curves[2][code] == code, "Sport maps trigger linearly");
+        check(curves[3][code] >= curves[2][code], "Sport Plus requests at least as much throttle as Sport");
+    }
+    check(curves[0][128u] < curves[1][128u] && curves[3][128u] > curves[2][128u],
+          "Eco and Sport Plus differ from the adjacent profiles at mid-trigger");
     testTransport();
     testApplication();
     testCanRetryDuringRelayInhibit();

@@ -574,8 +574,8 @@ namespace
         FakeCan::udsAutoComplete = true;
         FakeCan::transmitControl[1] = 0u;
         FakeCan::tx1Completed = true;
-        queue(frame({0x00u, 0u, 0u}, 0x130u));
-        queue(frame({0x00u, 255u, 0u}, 0x130u));
+        queue(frame({0x00u, 0u, 0u, 1u, 0u}, 0x130u));
+        queue(frame({0x00u, 255u, 0u, 1u, 0u}, 0x130u));
         queue(frame({0x7Eu, 0x20u, 0x24u, 0x00u, 0x02u, 0x03u, 0x00u}, 0x121u));
         update();
         expect(app.driveMode() == DriveMode::Neutral && NvmFlashModel::programCalls == 2u,
@@ -929,8 +929,8 @@ namespace
 
         FakeCan::commandAutoComplete = false;
         queue(frame({0x7Eu, 0x20u, 0x0Cu, 0x00u, 0x02u, 0x03u, 0x00u}, 0x121u));
-        queue(frame({0x00u, 0u, 0u}, 0x130u));
-        queue(frame({0x00u, 255u, 0u}, 0x130u));
+        queue(frame({0x00u, 0u, 0u, 1u, 0u}, 0x130u));
+        queue(frame({0x00u, 255u, 0u, 1u, 0u}, 0x130u));
         update();
         expect((FakeCan::transmitControl[2u] & 0x08u) != 0u, "framed drive has a pending ACK during reset inhibit");
         FakeCan::transmitControl[1u] = 0u;

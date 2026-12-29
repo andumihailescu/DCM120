@@ -43,12 +43,16 @@ namespace
         {
             can_frame frame{};
             frame.can_id = 0x130u;
-            frame.can_dlc = 3u;
+            frame.can_dlc = 5u;
             frame.data[1] = demand;
+            frame.data[3] = 1u;
             FakeCan::incoming.push_back(frame);
             FakeCan::receiveErrors.push_back(MCP2515::ERROR_OK);
         }
         FakeHardware::nowUs += 3000u;
+        app.update();
+        app.update();
+        FakeHardware::nowUs += 10000u;
         app.update();
     }
 }
@@ -101,7 +105,7 @@ int main()
     app.setDriveMode(DriveMode::Forward);
     sendFullThrottle(app);
     app.update();
-    check(FakeHardware::levels[7][0] == 2100u, "fresh CAN demand produces actual nonneutral throttle");
+    check(FakeHardware::levels[7][0] == 1512u, "fresh CAN demand produces actual nonneutral throttle");
     check(requestEsc(app, 0u) && app.driveMode() == DriveMode::Neutral,
           "literal STOP accepted from driving and immediately selects neutral");
     check(FakeHardware::levels[7][0] == 1500u, "STOP removes actual nonneutral throttle before relay");
@@ -119,7 +123,7 @@ int main()
     app.setDriveMode(DriveMode::Forward);
     sendFullThrottle(app);
     app.update();
-    check(FakeHardware::levels[7][0] == 2100u, "later explicit drive command produces throttle");
+    check(FakeHardware::levels[7][0] == 1512u, "later explicit drive command produces throttle");
     check(!requestEsc(app, 0u) &&
           app.driveMode() == DriveMode::Neutral && FakeHardware::levels[7][0] == 1500u,
           "duplicate STOP still neutralizes actual throttle without another press");
