@@ -38,19 +38,20 @@ namespace
         FakeCan::incoming.push_back(frame);
         FakeCan::receiveErrors.push_back(error);
     }
-    can_frame axes(std::uint8_t throttle)
+    can_frame axes(std::uint8_t throttle, std::uint8_t brake = 0u)
     {
         can_frame frame{};
         frame.can_id = 0x130u;
-        frame.can_dlc = 2u;
+        frame.can_dlc = 3u;
         frame.data[0] = 19u;
         frame.data[1] = throttle;
+        frame.data[2] = brake;
         return frame;
     }
     void sendThrottle(App &app, std::uint32_t nowUs, std::uint8_t demand)
     {
         FakeHardware::nowUs = nowUs;
-        queue(axes(128u));
+        queue(axes(0u));
         queue(axes(demand));
         app.update();
     }
@@ -212,10 +213,10 @@ namespace
         app.update();
         check(FakeCan::reads == readsBefore + 10u,
             "next update drains remaining frame then stops on no-message");
-        sendThrottle(app, 2000000u, 178u);
+        sendThrottle(app, 2000000u, 100u);
         app.update();
         check(app.driveMode() == DriveMode::Forward &&
-            FakeHardware::levels[7][0] == 1736u,
+            FakeHardware::levels[7][0] == 1735u,
             "fresh centered-then-demand CAN sample reaches existing throttle PWM");
         app.setMotorDirection(MotorDirection::Reverse);
         check(app.driveMode() == DriveMode::Reverse,
@@ -228,7 +229,7 @@ namespace
         app.setDriveMode(DriveMode::Forward);
         FakeHardware::nowUs = 3000000u;
         app.update();
-        sendThrottle(app, 3020000u, 178u);
+        sendThrottle(app, 3020000u, 100u);
         const unsigned int relayWrites = FakeHardware::gpioWrites[DCM120Config::Pins::EscRelay];
         const unsigned int sendsBeforeRemovedCommands = FakeCan::sends;
         for (std::uint8_t opcode : {std::uint8_t{0u}, std::uint8_t{2u}, std::uint8_t{4u},
@@ -244,7 +245,7 @@ namespace
         app.update();
         check(FakeCan::sends == sendsBeforeRemovedCommands &&
             FakeHardware::gpioWrites[DCM120Config::Pins::EscRelay] == relayWrites &&
-            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 1736u,
+            app.driveMode() == DriveMode::Forward && FakeHardware::levels[7][0] == 1735u,
             "bare and removed commands leave CAN silent and preserve drive and relay state");
     }
 
@@ -273,23 +274,26 @@ namespace
 
     void testCanThrottleLossAndRecovery()
     {
-        check(CanThrottleInput::pulseForByteUs(0u) == 900u &&
-              CanThrottleInput::pulseForByteUs(128u) == 1500u &&
-              CanThrottleInput::pulseForByteUs(255u) == 2100u, "exhaustive mapping uses exact anchors");
-        for (unsigned int code = 1u; code <= 255u; ++code)
+        check(CanThrottleInput::pulseForDemandUs(0u, 255u) == 900u &&
+              CanThrottleInput::pulseForDemandUs(0u, 0u) == 1500u &&
+              CanThrottleInput::pulseForDemandUs(255u, 0u) == 2100u,
+              "both demand ranges reach their exact pulse anchors");
+        for (unsigned int code = 0u; code <= 255u; ++code)
         {
-            const auto expected = code <= 128u ? 900u + (600u * code + 64u) / 128u :
-                1500u + (600u * (code - 128u) + 63u) / 127u;
-            check(CanThrottleInput::pulseForByteUs(static_cast<uint8_t>(code)) == expected,
-                  "each throttle code matches the rounded linear interpolation");
+            const auto demand = static_cast<std::uint8_t>(code);
+            const auto offset = static_cast<unsigned int>(600.0 * code / 255.0 + 0.5);
+            check(CanThrottleInput::pulseForDemandUs(demand, 0u) == 1500u + offset,
+                  "each throttle code rounds the pulse above neutral");
+            check(CanThrottleInput::pulseForDemandUs(0u, demand) == 1500u - offset,
+                  "each brake code rounds the pulse below neutral");
         }
 
         CanThrottleInput batched;
-        batched.receive(128u, 0u);
-        batched.receive(255u, 1u);
+        batched.receive(0u, 0u, 0u);
+        batched.receive(255u, 0u, 1u);
         check(batched.pulseUs(100000u) == 2100u, "batch starts before the timeout");
-        batched.receive(128u, 100001u);
-        batched.receive(255u, 100002u);
+        batched.receive(0u, 0u, 100001u);
+        batched.receive(255u, 0u, 100002u);
         check(batched.pulseUs(100002u) == 1500u && batched.pulseUs(100003u) == 2100u,
               "late center and demand in one CAN batch cannot suppress the neutral timeout update");
 
@@ -311,9 +315,10 @@ namespace
         };
         constexpr uint64_t startUs = 0xFFFFFF00u;
         queue(axes(255u));
+        queue(axes(0u, 255u));
         updateAt(startUs);
-        check(FakeHardware::levels[7][0] == 1500u, "startup rejects off-center throttle even in Forward");
-        queue(axes(128u));
+        check(FakeHardware::levels[7][0] == 1500u, "startup inhibits both nonzero demands in Forward");
+        queue(axes(0u));
         updateAt(startUs + 1u);
         check(FakeHardware::levels[7][0] == 1500u, "fresh center qualifies but does not apply power");
         can_frame full = axes(255u);
@@ -325,7 +330,9 @@ namespace
         can_frame wrongDlc = axes(0u);
         wrongDlc.can_dlc = 1u;
         queue(wrongDlc);
-        wrongDlc.can_dlc = 3u;
+        wrongDlc.can_dlc = 2u;
+        queue(wrongDlc);
+        wrongDlc.can_dlc = 4u;
         queue(wrongDlc);
         for (canid_t identifier : {0x131u, 0x130u | CAN_EFF_FLAG,
                                   0x130u | CAN_RTR_FLAG, 0x130u | CAN_ERR_FLAG})
@@ -335,22 +342,23 @@ namespace
             queue(bad);
         }
         queue(axes(0u), MCP2515::ERROR_FAIL);
+        queue(axes(1u, 1u));
         updateAt(lastSampleUs + 99999u);
         check(FakeHardware::levels[7][0] == 2100u, "malformed frames cannot replace a still-fresh request");
-        can_frame invalidCenter = axes(128u);
+        can_frame invalidCenter = axes(0u);
         invalidCenter.can_id |= CAN_RTR_FLAG;
         queue(invalidCenter);
         updateAt(lastSampleUs + 100000u);
         check(FakeHardware::levels[7][0] == 1500u && app.driveMode() == DriveMode::Forward,
               "invalid traffic at exactly 100 ms cannot prevent the neutral timeout");
         queue(full);
-        queue(axes(127u));
-        queue(axes(129u));
+        queue(axes(1u));
+        queue(axes(0u, 1u));
         updateAt(lastSampleUs + 100001u);
-        check(FakeHardware::levels[7][0] == 1500u, "both adjacent center codes remain inhibited");
-        queue(axes(128u));
-        updateAt(lastSampleUs + 100002u);
+        check(FakeHardware::levels[7][0] == 1500u, "the smallest demand on each channel remains inhibited");
         queue(axes(0u));
+        updateAt(lastSampleUs + 100002u);
+        queue(axes(0u, 255u));
         updateAt(lastSampleUs + 100003u);
         check(FakeHardware::levels[7][0] == 900u, "later brake demand is restored after fresh center");
         updateAt(lastSampleUs + 0x100000000ULL + 100004u);

@@ -346,7 +346,10 @@ bool App::serviceCan()
         {
             if (!nvmWriteInhibited && !diagnosticServer.hardResetPending())
             {
-                throttleInput.receive(frame.data[DCMProtocol::ThrottleByte], time_us_64());
+                throttleInput.receive(
+                    frame.data[DCMProtocol::ThrottleByte],
+                    frame.data[DCMProtocol::BrakeByte],
+                    time_us_64());
             }
         }
         else if (frame.can_id == DCMProtocol::UdsRequestCanId)

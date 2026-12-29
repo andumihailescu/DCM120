@@ -39,11 +39,11 @@ namespace
     }
     void sendFullThrottle(App &app)
     {
-        for (std::uint8_t demand : {std::uint8_t{128u}, std::uint8_t{255u}})
+        for (std::uint8_t demand : {std::uint8_t{0u}, std::uint8_t{255u}})
         {
             can_frame frame{};
             frame.can_id = 0x130u;
-            frame.can_dlc = 2u;
+            frame.can_dlc = 3u;
             frame.data[1] = demand;
             FakeCan::incoming.push_back(frame);
             FakeCan::receiveErrors.push_back(MCP2515::ERROR_OK);
