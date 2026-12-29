@@ -19,16 +19,23 @@ int main()
         }
     }
 
-    // Backstop the cooperative 100 ms signal timeout. A stalled main loop
+    // Backstop the cooperative CAN throttle timeout. A stalled main loop
     // resets the PWM peripheral instead of holding the last commands forever.
     watchdog_enable(DCM120Config::Safety::WatchdogTimeoutMs, true);
 
     while (true)
     {
         app.update();
+        if (app.hardResetReady())
+        {
+            watchdog_reboot(0u, 0u, 0u);
+            while (true)
+            {
+                tight_loop_contents();
+            }
+        }
         watchdog_update();
-        //  Keep polling responsive without making the GPIO ISR perform SPI.
-        //  A later high-load design can wire MCP2515 INT for stronger RX bounds.
+        // Keep foreground CAN and throttle service responsive.
         sleep_us(100);
     }
 }

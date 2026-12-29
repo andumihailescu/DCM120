@@ -8,6 +8,20 @@
 class CANManager
 {
 public:
+    enum class CommandTransmitStatus : uint8_t
+    {
+        Idle,
+        Pending,
+        Complete,
+        Failed,
+    };
+    enum class UdsTransmitStatus : uint8_t
+    {
+        Idle,
+        Pending,
+        Complete,
+        Failed,
+    };
     static constexpr uint32_t DefaultSpiClockHz = 10'000'000u;
 
     // Uses the Raspberry Pi Pico default SPI0 pins: MISO GP16, CS GP17,
@@ -18,7 +32,7 @@ public:
     // the MCP2515 driver.
     CANManager(spi_inst_t *spi, uint8_t chip_select_pin, uint8_t mosi_pin, uint8_t miso_pin, uint8_t clock_pin, uint32_t spi_clock_hz = DefaultSpiClockHz);
 
-    // Configures an MCP2515 with an 8 MHz crystal for a 1 Mbit/s CAN bus.
+    // Owner-approved isolated CAN setup: 8 MHz MCP2515 crystal, 500 kbit/s CAN.
     // Returns false at the first failed initialization stage.
     bool init();
 
@@ -30,6 +44,19 @@ public:
     // extended and remote-request frames are accepted; error frames are not.
     bool sendFrame(canid_t can_id, const uint8_t *data, uint8_t length);
 
+    // Command transport exclusively owns TXB2. Generic sends use TXB0/TXB1.
+    bool sendCommandTransportFrame(const uint8_t *data, uint8_t length);
+    // Complete requires fresh TX2IF and releases ownership exactly once.
+    CommandTransmitStatus commandTransmitStatus();
+    // True only once TXB2 is no longer pending; never aborts other buffers.
+    bool cancelCommandTransmit();
+
+    // UDS temporarily owns TXB1; ordinary sends skip it until release/cancel.
+    bool sendUdsFrame(const uint8_t *data, uint8_t length);
+    // Complete consumes the completion and releases ownership exactly once.
+    UdsTransmitStatus udsTransmitStatus();
+    bool cancelUdsTransmit();
+
     bool isInitialized() const;
     MCP2515::ERROR lastError() const;
 
@@ -38,5 +65,7 @@ private:
 
     MCP2515 m_can;
     bool m_initialized = false;
+    bool m_commandTransmitOwned = false;
+    bool m_udsTransmitOwned = false;
     MCP2515::ERROR m_last_error = MCP2515::ERROR_FAILINIT;
 };
